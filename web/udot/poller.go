@@ -183,16 +183,42 @@ func (p *Poller) StartEvents(ctx context.Context) error {
 }
 
 func (p *Poller) pollRoadConditions(ctx context.Context) {
-	conditions, notModified, err := p.client.FetchRoadConditions(ctx)
+	pollFeed(ctx, p.client.FetchRoadConditions,
+		"Failed to fetch road conditions: %v",
+		"Road conditions unchanged (304 Not Modified)",
+		p.storeRoadConditions)
+}
+
+func (p *Poller) pollWeatherStations(ctx context.Context) {
+	pollFeed(ctx, p.client.FetchWeatherStations,
+		"Failed to fetch weather stations: %v",
+		"Weather stations unchanged (304 Not Modified)",
+		p.store.StoreWeatherStationsById)
+}
+
+func (p *Poller) pollEvents(ctx context.Context) {
+	pollFeed(ctx, p.client.FetchEvents,
+		"Failed to fetch events: %v",
+		"Events unchanged (304 Not Modified)",
+		p.storeEvents)
+}
+
+// pollFeed fetches one feed. An error or HTTP 304 leaves the stored copy.
+func pollFeed[T any](ctx context.Context, fetch func(context.Context) (T, bool, error), failFmt, unchanged string, store func(T)) {
+	items, notModified, err := fetch(ctx)
 	if err != nil {
-		logger.Error(err, "Failed to fetch road conditions: %v", err)
+		logger.Error(err, failFmt, err)
 		return
 	}
 	if notModified {
-		logger.Muted("Road conditions unchanged (304 Not Modified)")
+		logger.Muted(unchanged)
 		return
 	}
 
+	store(items)
+}
+
+func (p *Poller) storeRoadConditions(conditions []store.RoadCondition) {
 	roads := RoadsByCanyon(conditions)
 	for _, id := range p.store.CanyonIDs() {
 		p.store.UpdateRoadConditions(id, roads[id])
@@ -201,31 +227,7 @@ func (p *Poller) pollRoadConditions(ctx context.Context) {
 	p.changed()
 }
 
-func (p *Poller) pollWeatherStations(ctx context.Context) {
-	stations, notModified, err := p.client.FetchWeatherStations(ctx)
-	if err != nil {
-		logger.Error(err, "Failed to fetch weather stations: %v", err)
-		return
-	}
-	if notModified {
-		logger.Muted("Weather stations unchanged (304 Not Modified)")
-		return
-	}
-
-	p.store.StoreWeatherStationsById(stations)
-}
-
-func (p *Poller) pollEvents(ctx context.Context) {
-	events, notModified, err := p.client.FetchEvents(ctx)
-	if err != nil {
-		logger.Error(err, "Failed to fetch events: %v", err)
-		return
-	}
-	if notModified {
-		logger.Muted("Events unchanged (304 Not Modified)")
-		return
-	}
-
+func (p *Poller) storeEvents(events []store.Event) {
 	grouped := EventsByCanyon(events)
 	for _, id := range p.store.CanyonIDs() {
 		p.store.UpdateEvents(id, grouped[id])
