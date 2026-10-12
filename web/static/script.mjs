@@ -335,6 +335,21 @@ class ImageReloader {
 // Fullscreen Image Viewer
 // ========================================
 
+/** Gallery next/prev. TLA CanSwipe. */
+function canSwipe(gesture) {
+  return gesture.open && !gesture.zoomed && !gesture.pinching && !gesture.suppressNav && gesture.fingers <= 1;
+}
+
+/** Swipe-down dismiss. TLA CanSwipeClose. Suppress does not block this. */
+function canSwipeClose(gesture) {
+  return gesture.open && gesture.swipeCandidate && !gesture.pinching && gesture.fingers === 0;
+}
+
+/** Click image → close. TLA ClickFullscreen. */
+function canClickFullscreen(gesture) {
+  return !gesture.pinching && !gesture.suppressNav && !gesture.moved;
+}
+
 /**
  * Fullscreen camera viewer.
  * Gesture policy verified in web/tla/OverlayGesture.tla (TLC Safe + NavSafe):
@@ -463,8 +478,7 @@ class FullscreenViewer {
     // TLA ClickFullscreen: click image (or chrome) → minimize, if not mid-pinch/drag
     this.overlay.addEventListener('click', (e) => {
       if (e.target.tagName === 'VIDEO' || e.target.tagName === 'IFRAME') return;
-      if (this.gestureActive || Date.now() < this.suppressNavUntil) return;
-      if (this.moved) return; // pan drag, not a click
+      if (!canClickFullscreen(this.gesture())) return;
       if (
         e.target === this.overlay ||
         e.target.classList?.contains('overlay-footer') ||
@@ -481,29 +495,17 @@ class FullscreenViewer {
     return this.scale > 1.05;
   }
 
-  /** TLA CanSwipe — gallery next/prev only */
-  canSwipeNav() {
-    return (
-      this.isOpen() &&
-      !this.isZoomed() &&
-      !this.gestureActive &&
-      Date.now() >= this.suppressNavUntil &&
-      this.activeTouches.size <= 1
-    );
-  }
-
-  /**
-   * 1-finger swipe down → close.
-   * Allowed at Fit, Zoomed, and during suppressNav (after pinch).
-   * Requires a pure single-finger stroke (swipeCandidate) — not the lift that ends a pinch.
-   */
-  canSwipeClose() {
-    return (
-      this.isOpen() &&
-      this.swipeCandidate &&
-      !this.gestureActive &&
-      this.activeTouches.size === 0
-    );
+  /** Policy input. The suppress timer becomes a bool here. */
+  gesture() {
+    return {
+      open: this.isOpen(),
+      zoomed: this.isZoomed(),
+      pinching: this.gestureActive,
+      suppressNav: Date.now() < this.suppressNavUntil,
+      swipeCandidate: this.swipeCandidate,
+      fingers: this.activeTouches.size,
+      moved: this.moved,
+    };
   }
 
   resetZoom() {
@@ -637,7 +639,7 @@ class FullscreenViewer {
           const t = e.changedTouches[0];
           this.moved = false;
           // Always record origin so swipe-down close works after pinch / while zoomed.
-          // suppressNav only blocks next/prev (canSwipeNav), not dismiss.
+          // suppressNav only blocks next/prev (canSwipe), not dismiss.
           this.touchStartX = t.screenX;
           this.touchStartY = t.screenY;
           this.swipeCandidate = true;
@@ -713,7 +715,6 @@ class FullscreenViewer {
 
       if (this.activeTouches.size === 0) {
         const endingPinch = this.gestureActive || hadPinch;
-        const suppressNav = Date.now() < this.suppressNavUntil;
         this.pinchStartDist = 0;
         this.panOrigin = null;
         this.settleZoomAfterGesture();
@@ -735,15 +736,9 @@ class FullscreenViewer {
         const minSwipe = 60;
         const vertical = Math.abs(deltaY) > Math.abs(deltaX);
         const horizontal = Math.abs(deltaX) > Math.abs(deltaY);
+        const gesture = this.gesture();
 
-        // Swipe down → close: Fit, Zoomed, or after pinch (suppressNav).
-        // swipeCandidate false if this lift ended a multi-touch pinch.
-        if (
-          this.canSwipeClose() &&
-          vertical &&
-          deltaY < 0 &&
-          Math.abs(deltaY) > minSwipe
-        ) {
+        if (canSwipeClose(gesture) && vertical && deltaY < 0 && Math.abs(deltaY) > minSwipe) {
           this.swipeCandidate = false;
           this.close();
           return;
@@ -751,13 +746,7 @@ class FullscreenViewer {
 
         this.swipeCandidate = false;
 
-        // After pinch: no next/prev (NavSafe)
-        if (endingPinch || suppressNav || Date.now() < this.suppressNavUntil) {
-          return;
-        }
-
-        // TLA CanSwipe — next/prev only at Fit
-        if (this.canSwipeNav() && horizontal && Math.abs(deltaX) > minSwipe) {
+        if (canSwipe(gesture) && horizontal && Math.abs(deltaX) > minSwipe) {
           if (deltaX > 0) this.next();
           else this.previous();
         }
