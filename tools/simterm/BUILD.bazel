@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "simterm_lib",
+    srcs = [
+        "main.go",
+        "simterm.go",
+    ],
+    importpath = "github.com/stefanpenner/lcc-live/tools/simterm",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "simterm",
+    embed = [":simterm_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "simterm_test",
+    srcs = [
+        "simterm_fuzz_test.go",
+        "simterm_test.go",
+    ],
+    embed = [":simterm_lib"],
+)

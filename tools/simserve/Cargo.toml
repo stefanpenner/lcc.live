@@ -1,0 +1,14 @@
+[package]
+name = "simserve"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Show a booted iPhone Simulator in a browser pane."
+
+[lib]
+name = "simserve"
+path = "src/lib.rs"
+
+[[bin]]
+name = "simserve"
+path = "src/main.rs"

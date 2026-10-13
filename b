@@ -70,6 +70,14 @@ deploy:ios)
   cd ios && ./scripts/deploy.sh
   ;;
 
+sim)
+  args=()
+  if [ "${2:-}" = "build" ]; then
+    args+=(-build)
+  fi
+  bazel run //tools/simterm -- "${args[@]}"
+  ;;
+
 deploy:local)
   echo "🚀 Deploying... locally"
   bazel run --config=opt //web/scripts:deploy -- local
@@ -142,6 +150,8 @@ Commands:
   test:android  - Run Android unit tests
   deploy        - Deploy web to Fly.io (alias: deploy:web)
   deploy:ios    - Deploy iOS to TestFlight
+  sim           - Show the iOS Simulator in a terminal pane
+  sim build     - Build lcc, install it, and show the Simulator
   deploy:local - Build, load, and run image in local Docker
   deploy:clean - Clean up Docker resources before deploying locally
   cleanup      - Clean up Docker containers and images
