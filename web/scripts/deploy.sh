@@ -27,6 +27,9 @@ CONTAINER_NAME="lcc-live"
 MAX_IMAGE_LOAD_WAIT=120  # Maximum seconds to wait for image loading
 MAX_CONTAINER_START_WAIT=30  # Maximum seconds to wait for container to be ready
 HEALTH_CHECK_RETRIES=10  # Number of health check retries
+FLY_LIVENESS_RETRIES=20  # Post-deploy liveness polls, 3s apart
+FLY_LIVENESS_URL="https://lcc.live/healthcheck"
+FLY_READY_URL="https://lcc.live/_/ready"
 
 # Colors for output
 RED='\033[0;31m'
@@ -174,6 +177,41 @@ wait_for_ready() {
     return 0
 }
 
+# Wait for the deployed machine to answer liveness.
+#
+# /healthcheck is liveness only, so this waits for the new process to serve and
+# nothing more. Camera origins are not part of the answer.
+wait_for_fly_liveness() {
+    local retries=0
+
+    log_info "Waiting for the deployed machine to answer /healthcheck..."
+    while [ $retries -lt $FLY_LIVENESS_RETRIES ]; do
+        if curl -s -f -o /dev/null "${FLY_LIVENESS_URL}"; then
+            log_success "Deployed machine is live"
+            report_fly_ready
+            return 0
+        fi
+        retries=$((retries + 1))
+        sleep 3
+    done
+
+    log_warning "No liveness answer from ${FLY_LIVENESS_URL} after $((FLY_LIVENESS_RETRIES * 3))s"
+    log_warning "Check: fly status --config ${FLY_TOML_DIR}/fly.toml"
+    return 0
+}
+
+# Report the deep check against production. Never fails the deploy.
+report_fly_ready() {
+    local body
+    body="$(curl -s "${FLY_READY_URL}" || true)"
+    if curl -s -f -o /dev/null "${FLY_READY_URL}"; then
+        log_success "Deployed machine is ready: ${body}"
+    else
+        log_warning "Deployed machine is live but not ready: ${body}"
+        log_warning "The site serves pages. The camera origins are not answering."
+    fi
+}
+
 # Wait for container to be healthy
 #
 # Two probes, because they answer different questions:
@@ -295,12 +333,21 @@ else
   if [ $? -eq 0 ]; then
     log_success "Deployment complete!"
     echo "🔍 Check version at: https://lcc.live/_/version"
-    
-    # Purge Cloudflare cache after successful deployment
+
+    # strategy = "immediate" restarts the single machine, so fly reports a good
+    # state before the new process listens. An immediate `fly ssh console` then
+    # fails with "has no started VMs" and set -e kills the deploy after it
+    # already succeeded. Wait for liveness first.
+    wait_for_fly_liveness
+
+    # A cache purge is a nicety, not the deploy. Never fail on it.
     log_info "Purging Cloudflare cache..."
-    fly ssh console --config "${FLY_TOML_DIR}/fly.toml" -C "/usr/local/bin/lcc-live purge-cache"
-    
-    log_success "Deployment and cache purge complete!"
+    if fly ssh console --config "${FLY_TOML_DIR}/fly.toml" -C "/usr/local/bin/lcc-live purge-cache"; then
+      log_success "Deployment and cache purge complete!"
+    else
+      log_warning "Cache purge failed. The deploy is live. Retry with:"
+      echo "    fly ssh console --config ${FLY_TOML_DIR}/fly.toml -C '/usr/local/bin/lcc-live purge-cache'"
+    fi
   else
     log_error "Deployment failed"
     exit 1
