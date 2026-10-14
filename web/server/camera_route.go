@@ -15,6 +15,15 @@ type CameraPageData struct {
 	CanyonPath     string
 	ImageURL       string
 	WeatherStation *store.WeatherStation
+	Prev           *ShotNeighbor `json:"prev,omitempty"`
+	Next           *ShotNeighbor `json:"next,omitempty"`
+}
+
+// ShotNeighbor is the previous or next camera in the same canyon list.
+type ShotNeighbor struct {
+	Alt      string `json:"alt"`
+	PageURL  string `json:"pageUrl"`
+	ImageURL string `json:"imageUrl,omitempty"`
 }
 
 func CameraRoute(s *store.Store) func(c echo.Context) error {
@@ -80,13 +89,54 @@ func cameraPage(s *store.Store, entry store.EntrySnapshot) CameraPageData {
 	if link, ok := canyonLink(entry.Camera.Canyon); ok {
 		canyonPath = link.Path
 	}
+	prev, next := shotNeighbors(s, entry.Camera)
 	return CameraPageData{
 		Camera:         *entry.Camera,
 		CanyonName:     entry.Camera.Canyon,
 		CanyonPath:     canyonPath,
 		ImageURL:       "/image/" + entry.Camera.ID,
 		WeatherStation: s.GetWeatherStation(entry.Camera.ID),
+		Prev:           prev,
+		Next:           next,
 	}
+}
+
+func shotNeighbors(s *store.Store, cam *store.Camera) (prev, next *ShotNeighbor) {
+	if cam == nil || cam.Canyon == "" {
+		return nil, nil
+	}
+	canyon := s.Canyon(cam.Canyon)
+	cams := canyon.Cameras
+	n := len(cams)
+	if n < 2 {
+		return nil, nil
+	}
+	at := -1
+	for i := range cams {
+		if cams[i].ID == cam.ID {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return nil, nil
+	}
+	return shotNeighbor(&cams[(at-1+n)%n]), shotNeighbor(&cams[(at+1)%n])
+}
+
+func shotNeighbor(cam *store.Camera) *ShotNeighbor {
+	n := &ShotNeighbor{Alt: cam.Alt, PageURL: cameraPagePath(cam)}
+	if cam.Kind != "iframe" && cam.ID != "" {
+		n.ImageURL = "/image/" + cam.ID
+	}
+	return n
+}
+
+func cameraPagePath(cam *store.Camera) string {
+	if slug := slugify(cam.Alt); slug != "" {
+		return "/camera/" + slug
+	}
+	return "/camera/" + cam.ID
 }
 
 func cacheCamera(c echo.Context, image *store.Image) (bool, error) {

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var shareLinkRE = regexp.MustCompile(`<a class="share-button"\s+href="([^"]+)"`)
 
 func assertNavOrder(t *testing.T, body string) {
 	t.Helper()
@@ -34,6 +38,7 @@ func setupSmokeServer(t *testing.T) string {
 	t.Helper()
 
 	// Mock image server
+	stationID := 7
 	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("ETag", `"mock-etag"`)
@@ -53,8 +58,9 @@ func setupSmokeServer(t *testing.T) string {
 				Alt: "LCC Status", Canyon: "LCC",
 			},
 			Cameras: []store.Camera{
-				{Kind: "img", Src: imageServer.URL + "/lcc-cam1.jpg", Alt: "LCC Camera 1", Canyon: "LCC"},
+				{Kind: "img", Src: imageServer.URL + "/lcc-cam1.jpg", Alt: "LCC Camera 1", Canyon: "LCC", WeatherStationId: &stationID},
 				{Kind: "img", Src: imageServer.URL + "/lcc-cam2.jpg", Alt: "LCC Camera 2", Canyon: "LCC"},
+				{Kind: "iframe", Src: "https://www.youtube.com/embed/gfHReYIuydU", Alt: "LCC Camera 3", Canyon: "LCC"},
 			},
 		},
 		BCC: store.Canyon{
@@ -72,6 +78,22 @@ func setupSmokeServer(t *testing.T) string {
 
 	s := store.NewStore(canyons)
 	s.FetchImages(context.Background())
+	air, surface, status := "38.6", "42.3", "Wet"
+	wind, dir, gust := "5.97", "SW", "13.4"
+	humid, dew, precip := "90", "35.9", "Yes"
+	s.StoreWeatherStationsById([]store.WeatherStation{{
+		Id:               stationID,
+		AirTemperature:   &air,
+		SurfaceTemp:      &surface,
+		SurfaceStatus:    &status,
+		WindSpeedAvg:     &wind,
+		WindDirection:    &dir,
+		WindSpeedGust:    &gust,
+		RelativeHumidity: &humid,
+		DewpointTemp:     &dew,
+		Precipitation:    &precip,
+		LastUpdated:      time.Now().Unix(),
+	}})
 
 	// Use real templates from disk
 	os.Setenv("DEV_MODE", "1")
@@ -128,6 +150,137 @@ func setupSmokeServer(t *testing.T) string {
 	}
 	t.Fatal("server did not become ready within 5 seconds")
 	return ""
+}
+
+var prefetchImageRE = regexp.MustCompile(`<link rel="prefetch" href="([^"]+)" as="image">`)
+var imgSrcRE = regexp.MustCompile(`<img\s[^>]*src="([^"]+)"`)
+
+func prefetchImages(html string) []string {
+	var hrefs []string
+	for _, m := range prefetchImageRE.FindAllStringSubmatch(html, -1) {
+		hrefs = append(hrefs, m[1])
+	}
+	return hrefs
+}
+
+func TestCameraShotNeighbors(t *testing.T) {
+	baseURL := setupSmokeServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+	get := func(path string) string {
+		t.Helper()
+		resp, err := client.Get(baseURL + path)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode, path)
+		return string(body)
+	}
+
+	cam1 := get("/camera/lcc-camera-1")
+	cam1Src := imgSrcRE.FindStringSubmatch(cam1)
+	require.NotEmpty(t, cam1Src)
+	cam2 := get("/camera/lcc-camera-2")
+	cam2Src := imgSrcRE.FindStringSubmatch(cam2)
+	require.NotEmpty(t, cam2Src)
+
+	assert.Contains(t, cam2, `class="shot-edge shot-prev" href="/camera/lcc-camera-1"`)
+	assert.Contains(t, cam2, `class="shot-edge shot-next" href="/camera/lcc-camera-3"`)
+	assert.Equal(t, []string{cam1Src[1]}, prefetchImages(cam2))
+	assert.Contains(t, cam2, "ArrowLeft")
+	assert.Contains(t, cam2, "ArrowRight")
+
+	assert.Equal(t, []string{cam2Src[1]}, prefetchImages(cam1))
+	assert.Contains(t, cam1, `class="shot-edge shot-prev" href="/camera/lcc-camera-3"`)
+	assert.Contains(t, cam1, `class="shot-edge shot-next" href="/camera/lcc-camera-2"`)
+
+	frame := get("/camera/lcc-camera-3")
+	assert.Greater(t, strings.Index(frame, `class="shot-swipe"`), strings.Index(frame, "</iframe>"))
+	assert.Equal(t, []string{cam2Src[1], cam1Src[1]}, prefetchImages(frame))
+
+	alone := get("/camera/bcc-camera-1")
+	assert.NotContains(t, alone, `class="shot-edge`)
+	assert.Empty(t, prefetchImages(alone))
+
+	var page struct {
+		Prev *struct {
+			PageURL  string `json:"pageUrl"`
+			ImageURL string `json:"imageUrl"`
+		} `json:"prev"`
+		Next *struct {
+			PageURL  string `json:"pageUrl"`
+			ImageURL string `json:"imageUrl"`
+		} `json:"next"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(get("/camera/lcc-camera-2.json")), &page))
+	require.NotNil(t, page.Prev)
+	require.NotNil(t, page.Next)
+	assert.Equal(t, "/camera/lcc-camera-1", page.Prev.PageURL)
+	assert.Equal(t, cam1Src[1], page.Prev.ImageURL)
+	assert.Equal(t, "/camera/lcc-camera-3", page.Next.PageURL)
+	assert.Empty(t, page.Next.ImageURL)
+}
+
+func TestCameraShotUsesMainPills(t *testing.T) {
+	baseURL := setupSmokeServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	resp, err := client.Get(baseURL + "/camera/lcc-camera-1")
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	html := string(body)
+	assert.Contains(t, html, `class="camera-temp"`)
+	assert.Contains(t, html, `class="camera-weather-chip"`)
+	assert.Contains(t, html, "39°F")
+	assert.Contains(t, html, "6 mph SW")
+	assert.Contains(t, html, ">Wet<")
+	assert.NotContains(t, html, `class="wx"`)
+}
+
+func TestShareLinkIsCameraPage(t *testing.T) {
+	baseURL := setupSmokeServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	resp, err := client.Get(baseURL + "/")
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	html := string(body)
+	matches := shareLinkRE.FindAllStringSubmatch(html, -1)
+	require.NotEmpty(t, matches, "share control must be a link")
+
+	var hrefs []string
+	for _, m := range matches {
+		href := m[1]
+		hrefs = append(hrefs, href)
+		assert.True(t, strings.HasPrefix(href, "/camera/"), href)
+		assert.NotContains(t, href, "=", href)
+		assert.NotContains(t, href, "/image/", href)
+	}
+	assert.Contains(t, hrefs, "/camera/lcc-camera-1")
+	assert.Contains(t, hrefs, "/camera/lcc-camera-2")
+
+	for _, href := range hrefs {
+		page, err := client.Get(baseURL + href)
+		require.NoError(t, err)
+		page.Body.Close()
+		assert.Equal(t, http.StatusOK, page.StatusCode, href)
+	}
+
+	scriptResp, err := client.Get(baseURL + "/s/script.mjs")
+	require.NoError(t, err)
+	scriptBody, err := io.ReadAll(scriptResp.Body)
+	scriptResp.Body.Close()
+	require.NoError(t, err)
+	script := string(scriptBody)
+	assert.NotContains(t, script, "/image/")
 }
 
 func TestSmokeE2E(t *testing.T) {

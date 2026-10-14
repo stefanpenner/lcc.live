@@ -1071,7 +1071,7 @@ camera-feed:focus-visible {
   outline-offset: 2px;
 }
 
-camera-feed a {
+camera-feed > a:not(.share-button) {
   display: block;
   text-decoration: none;
   color: inherit;
@@ -1082,7 +1082,7 @@ camera-feed a {
   aspect-ratio: 16 / 10;
 }
 
-the-overlay camera-feed a {
+the-overlay camera-feed > a:not(.share-button) {
   cursor: zoom-out;
   aspect-ratio: auto;
   overflow: visible;
@@ -1215,7 +1215,8 @@ camera-feed h4 {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
-camera-feed .camera-temp {
+camera-feed .camera-temp,
+.shot-pills .camera-temp {
   font-size: var(--text-xs);
   font-weight: 600;
   color: #fff;
@@ -1227,7 +1228,8 @@ camera-feed .camera-temp {
   text-shadow: none;
 }
 
-camera-feed .camera-weather-chip {
+camera-feed .camera-weather-chip,
+.shot-pills .camera-weather-chip {
   font-size: var(--text-xs);
   font-weight: 500;
   color: #fff;
@@ -1240,7 +1242,9 @@ camera-feed .camera-weather-chip {
 }
 
 camera-feed .camera-temp.stale,
-camera-feed .camera-weather-chip.stale {
+camera-feed .camera-weather-chip.stale,
+.shot-pills .camera-temp.stale,
+.shot-pills .camera-weather-chip.stale {
   opacity: 0.7;
 }
 
@@ -1263,6 +1267,7 @@ camera-feed .fullscreen-button {
   justify-content: center;
   border-radius: var(--radius-sm);
   outline: none;
+  text-decoration: none;
 }
 
 camera-feed .share-button:hover,
@@ -1695,7 +1700,7 @@ the-overlay:hover .overlay-hint {
     cursor: default;
   }
 
-  camera-feed a {
+  camera-feed > a:not(.share-button) {
     cursor: pointer;
   }
 

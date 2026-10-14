@@ -12,7 +12,11 @@ func clampIndex(_ index: Int, count: Int) -> Int {
 func galleryShareURL(for media: MediaItem?) -> URL? {
     guard let media = media else { return nil }
     
-    // If identifier is available, use camera URL format
+    // Prefer the camera page. The id is base64 and breaks when a client drops "=" or "/".
+    if let slug = media.slug {
+        return URL(string: "https://lcc.live/camera/\(slug)")
+    }
+
     if let identifier = media.identifier {
         return URL(string: "https://lcc.live/camera/\(identifier)")
     }

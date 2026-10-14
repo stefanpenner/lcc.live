@@ -150,6 +150,19 @@ struct GalleryHelperTests {
         }
     }
     
+    @Test("galleryShareURL prefers the camera slug over the base64 id")
+    func testShareURLPrefersSlug() {
+        let identifier = "aHR0cHM6Ly9leGFtcGxlLmNvbS8/YQ=="
+        let mediaItem = MediaItem.from(
+            urlString: "https://example.com/a",
+            identifier: identifier,
+            alt: "Wasatch Blvd @ Bengal"
+        )
+
+        let shareURL = galleryShareURL(for: mediaItem)
+        #expect(shareURL?.absoluteString == "https://lcc.live/camera/wasatch-blvd-bengal")
+    }
+
     @Test("galleryShareURL uses camera URL format when identifier is present")
     func testShareURLCameraFormat() {
         let imageURL = "https://example.com/image.jpg"

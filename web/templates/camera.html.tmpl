@@ -40,6 +40,16 @@
     
     <!-- Prefetch canyon page -->
     <link rel="prefetch" href="{{.CanyonPath}}" as="document">
+    {{- if .Prev }}
+    {{- if .Prev.ImageURL }}
+    <link rel="prefetch" href="{{.Prev.ImageURL}}" as="image">
+    {{- end }}
+    {{- end }}
+    {{- if .Next }}
+    {{- if .Next.ImageURL }}
+    <link rel="prefetch" href="{{.Next.ImageURL}}" as="image">
+    {{- end }}
+    {{- end }}
     
     <style>
       /* Camera detail — image first, one chrome line */
@@ -125,38 +135,6 @@
         max-width: min(40vw, 18rem);
       }
 
-      .camera-chrome .facts {
-        display: flex;
-        align-items: center;
-        gap: 0.3rem;
-        flex-wrap: wrap;
-        margin-left: auto;
-      }
-
-      .camera-chrome .fact {
-        display: inline-flex;
-        align-items: center;
-        padding: 0.12rem 0.45rem;
-        border-radius: 999px;
-        font-size: 0.75rem;
-        font-weight: 500;
-        color: var(--color-text-secondary);
-        background: var(--color-bg-tertiary);
-        white-space: nowrap;
-      }
-
-      .camera-chrome .fact.muted {
-        color: var(--color-text-tertiary);
-        background: transparent;
-        font-weight: 400;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .camera-chrome .fact.stale {
-        opacity: 0.7;
-        color: #d97706;
-      }
-
       .photo-stage {
         flex: 1;
         display: flex;
@@ -165,6 +143,51 @@
         background: #000;
         min-height: 0;
         width: 100%;
+      }
+
+      .shot {
+        position: relative;
+        width: min(100%, 1400px);
+      }
+
+      /* The frame does not own these edges. A swipe starts here. */
+      .shot-swipe {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+      }
+
+      .shot-edge {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 4.5rem;
+        pointer-events: auto;
+        touch-action: pan-y;
+      }
+
+      .shot-prev { left: 0; }
+      .shot-next { right: 0; }
+
+      .shot-pills {
+        position: absolute;
+        inset-inline: 0;
+        bottom: 0;
+        z-index: 1;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 1.6rem 0.6rem 0.55rem;
+        background: linear-gradient(transparent, rgba(0, 0, 0, 0.68));
+        pointer-events: none;
+      }
+
+      .shot-pills .camera-temp,
+      .shot-pills .camera-weather-chip {
+        font-size: 0.75rem;
+        padding: 0.12rem 0.45rem;
       }
 
       .photo-stage img {
@@ -187,60 +210,6 @@
         background: #000;
       }
 
-      .weather-dense {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 0.35rem;
-        padding: 0.5rem 0.6rem max(0.75rem, env(safe-area-inset-bottom, 0px));
-        border-top: 1px solid var(--color-border-default);
-        background: var(--color-bg-secondary);
-      }
-
-      .weather-dense .wx-title {
-        font-size: 0.65rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--color-text-tertiary);
-        margin-right: 0.15rem;
-      }
-
-      .weather-dense .wx {
-        display: inline-flex;
-        flex-direction: column;
-        padding: 0.28rem 0.5rem;
-        background: var(--color-bg-primary);
-        border: 1px solid var(--color-border-default);
-        border-radius: 4px;
-        min-width: 3.75rem;
-        line-height: 1.15;
-      }
-
-      .weather-dense .wx .l {
-        font-size: 0.6rem;
-        color: var(--color-text-tertiary);
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-      }
-
-      .weather-dense .wx .v {
-        font-size: 0.875rem;
-        font-weight: 600;
-        color: var(--color-text-primary);
-      }
-
-      .weather-dense .wx-updated {
-        font-size: 0.7rem;
-        color: var(--color-text-tertiary);
-        margin-left: auto;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .weather-dense .wx-updated.stale {
-        color: #d97706;
-      }
-
       @media (max-width: 480px) {
         .camera-chrome h1 {
           max-width: 42vw;
@@ -259,25 +228,10 @@
       <a href="{{.CanyonPath}}" class="back" aria-label="Back to {{.CanyonName}} cameras">← {{.CanyonName}}</a>
       <span class="sep" aria-hidden="true">·</span>
       <h1>{{.Camera.Alt}}</h1>
-      {{- if and .WeatherStation (not (isStale .WeatherStation.LastUpdated)) -}}
-      <div class="facts">
-        {{- if .WeatherStation.AirTemperature -}}
-        <span class="fact">{{roundTemp .WeatherStation.AirTemperature}}°</span>
-        {{- end -}}
-        {{- if .WeatherStation.SurfaceStatus -}}
-        <span class="fact">{{.WeatherStation.SurfaceStatus}}</span>
-        {{- end -}}
-        {{- if .WeatherStation.WindSpeedAvg -}}
-        <span class="fact">{{roundTemp .WeatherStation.WindSpeedAvg}} mph{{- if .WeatherStation.WindDirection}} {{.WeatherStation.WindDirection}}{{- end}}</span>
-        {{- end -}}
-        {{- if .WeatherStation.LastUpdated -}}
-        <span class="fact muted">{{formatTimeAgo .WeatherStation.LastUpdated}}</span>
-        {{- end -}}
-      </div>
-      {{- end -}}
     </header>
 
     <main role="main" class="photo-stage">
+      <div class="shot">
       {{- if eq .Camera.Kind "iframe" -}}
       <iframe
         src="{{.Camera.Src}}"
@@ -293,40 +247,101 @@
         alt="{{.Camera.Alt}}"
         loading="eager">
       {{- end -}}
+      {{- if and .WeatherStation (not (isStale .WeatherStation.LastUpdated)) -}}
+      <div class="shot-pills" aria-label="Weather conditions">
+        {{- if .WeatherStation.AirTemperature -}}
+        <span class="camera-temp">{{roundTemp .WeatherStation.AirTemperature}}°F</span>
+        {{- end -}}
+        {{- if .WeatherStation.WindSpeedAvg -}}
+        <span class="camera-weather-chip">{{roundTemp .WeatherStation.WindSpeedAvg}} mph{{- if .WeatherStation.WindDirection }} {{.WeatherStation.WindDirection}}{{- end }}</span>
+        {{- end -}}
+        {{- if .WeatherStation.SurfaceStatus -}}
+        <span class="camera-weather-chip">{{.WeatherStation.SurfaceStatus}}</span>
+        {{- end -}}
+        {{- if .WeatherStation.Precipitation -}}
+        <span class="camera-weather-chip">{{precipIcon .WeatherStation.AirTemperature}}</span>
+        {{- end -}}
+        {{- if .WeatherStation.SurfaceTemp -}}
+        <span class="camera-weather-chip">{{roundTemp .WeatherStation.SurfaceTemp}}° sfc</span>
+        {{- end -}}
+        {{- if .WeatherStation.WindSpeedGust -}}
+        <span class="camera-weather-chip">gust {{roundTemp .WeatherStation.WindSpeedGust}}</span>
+        {{- end -}}
+        {{- if .WeatherStation.RelativeHumidity -}}
+        <span class="camera-weather-chip">{{.WeatherStation.RelativeHumidity}}%</span>
+        {{- end -}}
+        {{- if .WeatherStation.DewpointTemp -}}
+        <span class="camera-weather-chip">dew {{roundTemp .WeatherStation.DewpointTemp}}°</span>
+        {{- end -}}
+        {{- if .WeatherStation.LastUpdated -}}
+        <span class="camera-weather-chip">{{formatTimeAgo .WeatherStation.LastUpdated}}</span>
+        {{- end -}}
+      </div>
+      {{- end -}}
+      {{- if or .Prev .Next }}
+      <div class="shot-swipe">
+        {{- if .Prev }}
+        <a class="shot-edge shot-prev" href="{{.Prev.PageURL}}" aria-label="Previous camera, {{.Prev.Alt}}"></a>
+        {{- end }}
+        {{- if .Next }}
+        <a class="shot-edge shot-next" href="{{.Next.PageURL}}" aria-label="Next camera, {{.Next.Alt}}"></a>
+        {{- end }}
+      </div>
+      {{- end }}
+      </div>
     </main>
 
-    {{- if and .WeatherStation (not (isStale .WeatherStation.LastUpdated)) -}}
-    <section class="weather-dense" aria-label="Weather conditions">
-      <span class="wx-title">Weather</span>
-      {{- if .WeatherStation.AirTemperature -}}
-      <div class="wx"><span class="l">Air</span><span class="v">{{roundTemp .WeatherStation.AirTemperature}}°F</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.SurfaceTemp -}}
-      <div class="wx"><span class="l">Surface</span><span class="v">{{roundTemp .WeatherStation.SurfaceTemp}}°F</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.SurfaceStatus -}}
-      <div class="wx"><span class="l">Status</span><span class="v">{{.WeatherStation.SurfaceStatus}}</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.WindSpeedAvg -}}
-      <div class="wx"><span class="l">Wind</span><span class="v">{{.WeatherStation.WindSpeedAvg}}{{- if .WeatherStation.WindDirection}} {{.WeatherStation.WindDirection}}{{- end}}</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.WindSpeedGust -}}
-      <div class="wx"><span class="l">Gust</span><span class="v">{{.WeatherStation.WindSpeedGust}}</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.Precipitation -}}
-      <div class="wx"><span class="l">Precip</span><span class="v">{{precipIcon .WeatherStation.AirTemperature}}</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.RelativeHumidity -}}
-      <div class="wx"><span class="l">Humid</span><span class="v">{{.WeatherStation.RelativeHumidity}}%</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.DewpointTemp -}}
-      <div class="wx"><span class="l">Dew</span><span class="v">{{roundTemp .WeatherStation.DewpointTemp}}°F</span></div>
-      {{- end -}}
-      {{- if .WeatherStation.LastUpdated -}}
-      <span class="wx-updated">{{formatTimeAgo .WeatherStation.LastUpdated}} ago</span>
-      {{- end -}}
-    </section>
-    {{- end -}}
+    {{- if or .Prev .Next }}
+    <script>
+      (function () {
+        var prev = document.querySelector(".shot-prev");
+        var next = document.querySelector(".shot-next");
+        document.querySelectorAll('link[rel="prefetch"][as="image"]').forEach(function (link) {
+          var im = new Image();
+          im.decoding = "async";
+          im.src = link.href;
+        });
+        function go(link) {
+          if (link) location.assign(link.href);
+        }
+        document.addEventListener("keydown", function (e) {
+          if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+          if (e.key === "ArrowLeft") {
+            if (!prev) return;
+            e.preventDefault();
+            go(prev);
+          } else if (e.key === "ArrowRight") {
+            if (!next) return;
+            e.preventDefault();
+            go(next);
+          }
+        });
+        var surfaces = [];
+        var strip = document.querySelector(".shot-swipe");
+        var photo = document.querySelector(".shot img");
+        if (strip) surfaces.push(strip);
+        if (photo) surfaces.push(photo);
+        surfaces.forEach(function (el) {
+          var start = null;
+          el.addEventListener("touchstart", function (e) {
+            if (e.touches.length !== 1) {
+              start = null;
+              return;
+            }
+            start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+          }, { passive: true });
+          el.addEventListener("touchend", function (e) {
+            if (!start || e.changedTouches.length !== 1) return;
+            var dx = e.changedTouches[0].clientX - start.x;
+            var dy = e.changedTouches[0].clientY - start.y;
+            start = null;
+            if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy)) return;
+            go(dx < 0 ? next : prev);
+          });
+        });
+      })();
+    </script>
+    {{- end }}
 
     {{template "analytics" .}}
   </body>
