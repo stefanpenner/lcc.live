@@ -25,9 +25,16 @@ type CanyonPageData struct {
 
 func CanyonRoute(s *store.Store, canyonID string) func(c echo.Context) error {
 	return func(c echo.Context) error {
-		metrics.PageViewsTotal.WithLabelValues(canyonID).Inc()
+		// A health or readiness probe renders this page through e.ServeHTTP.
+		// Counting those would make the page-view metric mostly synthetic.
+		if c.Request().Header.Get(probeHeader) == "" {
+			metrics.PageViewsTotal.WithLabelValues(canyonID).Inc()
+		}
 
-		page := loadCanyonPage(s, canyonID)
+		page, ok := loadCanyonPage(s, canyonID)
+		if !ok {
+			return echo.NewHTTPError(http.StatusNotFound, "Unknown canyon")
+		}
 
 		notModified, err := cacheCanyon(c, page)
 		if err != nil {
@@ -49,8 +56,15 @@ func CanyonRoute(s *store.Store, canyonID string) func(c echo.Context) error {
 	}
 }
 
-func loadCanyonPage(s *store.Store, canyonID string) CanyonPageData {
-	canyon := s.Canyon(canyonID)
+// loadCanyonPage returns false for an id the store does not know. The served
+// canyon list (canyonCatalog) and the configured canyon list (data.json) are
+// maintained independently, so an unknown id is a 404, never a panic in a
+// request goroutine.
+func loadCanyonPage(s *store.Store, canyonID string) (CanyonPageData, bool) {
+	canyon, ok := s.Canyon(canyonID)
+	if !ok {
+		return CanyonPageData{}, false
+	}
 	roadConditions := FilterRoadConditions(s.GetRoadConditions(canyonID))
 	events := SortEvents(s.GetEvents(canyonID))
 	weatherStations := s.GetWeatherStationsForCanyon(canyon)
@@ -71,7 +85,7 @@ func loadCanyonPage(s *store.Store, canyonID string) CanyonPageData {
 		AvalancheDanger: avalancheDanger,
 		AltaStatus:      altaStatus,
 		AlertCanyon:     canyonID,
-	}
+	}, true
 }
 
 func cacheCanyon(c echo.Context, page CanyonPageData) (bool, error) {

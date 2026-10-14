@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,13 +114,20 @@ func setupSmokeServer(t *testing.T) string {
 	})
 	require.NoError(t, err)
 
-	// Find a free port
+	return serveOnRandomPort(t, app, "/healthcheck")
+}
+
+// serveOnRandomPort runs app on a real listener and waits until probePath
+// answers 200. probePath must be a route that does not depend on the image
+// store, or a cold-start test waits for the thing it is trying to observe.
+func serveOnRandomPort(t *testing.T, app http.Handler, probePath string) string {
+	t.Helper()
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
 
-	// Start real HTTP server
 	srv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
 		Handler: app,
@@ -136,10 +145,9 @@ func setupSmokeServer(t *testing.T) string {
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 
-	// Wait for server to be ready
 	client := &http.Client{Timeout: 5 * time.Second}
 	for i := 0; i < 50; i++ {
-		resp, err := client.Get(baseURL + "/healthcheck")
+		resp, err := client.Get(baseURL + probePath)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -148,7 +156,7 @@ func setupSmokeServer(t *testing.T) string {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatal("server did not become ready within 5 seconds")
+	t.Fatalf("server did not answer %s within 5 seconds", probePath)
 	return ""
 }
 
@@ -298,6 +306,22 @@ func TestSmokeE2E(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 		body, _ := io.ReadAll(resp.Body)
 		assert.Equal(t, "OK", string(body))
+	})
+
+	t.Run("ready reports every camera live", func(t *testing.T) {
+		resp, err := client.Get(baseURL + "/_/ready")
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+		var report server.ReadyReport
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&report))
+		assert.True(t, report.Ready)
+		assert.True(t, report.StoreReady)
+		assert.Equal(t, "ok", report.Pages)
+		assert.Equal(t, report.TotalImages, report.LiveImages,
+			"every mock origin answered, so every image must be live")
+		assert.Greater(t, report.TotalImages, 0)
 	})
 
 	t.Run("LCC page returns HTML", func(t *testing.T) {
@@ -486,5 +510,216 @@ func TestSmokeE2E(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			assert.True(t, <-done, "concurrent request %d should succeed", i)
 		}
+	})
+}
+
+// coldSmokeServer is the incident on a real listener: the process is up and the
+// first fetch cycle is in flight against an origin that has not answered yet.
+// release() lets the mock origin reply, so the test can also prove recovery.
+func coldSmokeServer(t *testing.T) (baseURL string, live *store.Store, release func()) {
+	t.Helper()
+
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release = func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release) // never leave the origin handler parked
+
+	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("ETag", `"cold-etag"`)
+		if r.Method == http.MethodGet {
+			w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		}
+	}))
+	t.Cleanup(imageServer.Close)
+
+	canyons := &store.Canyons{
+		LCC: store.Canyon{
+			Name: "Little Cottonwood Canyon",
+			Cameras: []store.Camera{
+				{Kind: "img", Src: imageServer.URL + "/lcc-cam1.jpg", Alt: "LCC Camera 1", Canyon: "LCC"},
+				{Kind: "img", Src: imageServer.URL + "/lcc-cam2.jpg", Alt: "LCC Camera 2", Canyon: "LCC"},
+			},
+		},
+		BCC: store.Canyon{
+			Name: "Big Cottonwood Canyon",
+			Cameras: []store.Camera{
+				{Kind: "img", Src: imageServer.URL + "/bcc-cam1.jpg", Alt: "BCC Camera 1", Canyon: "BCC"},
+			},
+		},
+	}
+
+	// A short deadline so the warmup gate answers inside the test, and no
+	// synchronous FetchImages: that call is what hid this bug from the warm
+	// smoke test.
+	live = store.NewStoreWithOptions(canyons, store.Options{ReadyTimeout: 100 * time.Millisecond})
+
+	os.Setenv("DEV_MODE", "1")
+	t.Cleanup(func() { os.Unsetenv("DEV_MODE") })
+
+	tmplFS, err := loadFilesystem("web/templates")
+	require.NoError(t, err)
+	staticFS, err := loadStaticFilesystem()
+	require.NoError(t, err)
+
+	app, err := server.Start(server.ServerConfig{
+		Store:      live,
+		StaticFS:   staticFS,
+		TemplateFS: tmplFS,
+		DevMode:    true,
+	})
+	require.NoError(t, err)
+
+	fetchCtx, cancelFetch := context.WithCancel(context.Background())
+	t.Cleanup(cancelFetch)
+	fetchDone := make(chan struct{})
+	go func() {
+		defer close(fetchDone)
+		live.FetchImages(fetchCtx)
+	}()
+	t.Cleanup(func() { <-fetchDone })
+
+	// Probe /_/version, not /healthcheck: the probe must not depend on the
+	// store, or this helper waits for the very thing under test.
+	return serveOnRandomPort(t, app, "/_/version"), live, release
+}
+
+func metricValue(t *testing.T, body, name string) float64 {
+	t.Helper()
+	var total float64
+	var found bool
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, name) {
+			continue
+		}
+		rest := strings.TrimPrefix(line, name)
+		if rest != "" && rest[0] != ' ' && rest[0] != '{' {
+			continue // a longer metric name that shares this prefix
+		}
+		fields := strings.Fields(line)
+		v, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		require.NoError(t, err, line)
+		total += v
+		found = true
+	}
+	require.True(t, found, "metric %s not exported", name)
+	return total
+}
+
+// TestSmoke_ColdStart is the 2026-10-14 outage as an end-to-end test.
+//
+// The process is up, the first fetch cycle is in flight, and the camera origin
+// is not answering. Before this change every page request parked in
+// Store.Get's unbounded wait, lcc_http_requests_in_flight climbed, and
+// lcc_http_requests_total flatlined. That pair is the fingerprint.
+func TestSmoke_ColdStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e smoke test in short mode")
+	}
+
+	baseURL, live, release := coldSmokeServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	camID := live.MustCanyon("LCC").Cameras[0].ID
+
+	// Request counts before the cold-start traffic, so the delta is ours. The
+	// registry is process-wide and other tests share it.
+	before := func() (inFlight, total float64) {
+		// Ask for identity: promhttp gzips on its own and the echo gzip
+		// middleware gzips again, so a default client unwraps one layer and
+		// hands back a gzip stream.
+		req, err := http.NewRequest(http.MethodGet, baseURL+"/_/metrics", nil)
+		require.NoError(t, err)
+		req.Header.Set("Accept-Encoding", "identity")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return metricValue(t, string(body), "lcc_http_requests_in_flight"),
+			metricValue(t, string(body), "lcc_http_requests_total")
+	}
+	_, totalBefore := before()
+
+	t.Run("pages answer while the store is cold", func(t *testing.T) {
+		for _, path := range []string{"/", "/bcc", "/lcc.json", "/api/canyon/LCC/udot", "/healthcheck"} {
+			start := time.Now()
+			resp, err := client.Get(baseURL + path)
+			require.NoError(t, err, path)
+			resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+			assert.Less(t, time.Since(start), 3*time.Second,
+				"%s must not wait on the image fetch", path)
+		}
+	})
+
+	t.Run("image routes 503 instead of parking", func(t *testing.T) {
+		for _, path := range []string{"/image/" + camID, "/camera/" + camID} {
+			resp, err := client.Get(baseURL + path)
+			require.NoError(t, err, path)
+			resp.Body.Close()
+			assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
+			assert.Equal(t, "5", resp.Header.Get("Retry-After"), path)
+		}
+	})
+
+	t.Run("ready says not ready while healthcheck says alive", func(t *testing.T) {
+		resp, err := client.Get(baseURL + "/_/ready")
+		require.NoError(t, err)
+		var report server.ReadyReport
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&report))
+		resp.Body.Close()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		assert.False(t, report.Ready)
+		assert.Equal(t, 0, report.LiveImages)
+		assert.Equal(t, "ok", report.Pages, "the pages render, the cameras do not answer")
+
+		resp, err = client.Get(baseURL + "/healthcheck")
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode,
+			"a cold camera origin must never depool the machine")
+	})
+
+	t.Run("no parked handler goroutines", func(t *testing.T) {
+		inFlight, total := before()
+		// The scrape counts itself, so 1 is the floor. Anything above that is
+		// a handler still parked after its client got an answer.
+		assert.LessOrEqual(t, inFlight, 1.0,
+			"a parked handler is the symptom: in-flight must drain")
+		assert.Greater(t, total, totalBefore,
+			"requests must have completed, not merely arrived")
+	})
+
+	t.Run("converges once the origin answers", func(t *testing.T) {
+		release()
+
+		var report server.ReadyReport
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			resp, err := client.Get(baseURL + "/_/ready")
+			require.NoError(t, err)
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&report))
+			resp.Body.Close()
+			if report.Ready {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+
+		require.True(t, report.Ready, "the store never recovered: %+v", report)
+		assert.Equal(t, report.TotalImages, report.LiveImages)
+		assert.GreaterOrEqual(t, report.NewestSuccessAgeSeconds, 0.0)
+
+		resp, err := client.Get(baseURL + "/image/" + camID)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode,
+			"the warmup gate must not latch after the images land")
 	})
 }

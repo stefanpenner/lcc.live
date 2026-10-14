@@ -296,7 +296,7 @@ func FuzzHTTPHeaders(f *testing.F) {
 	}
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	f.Fuzz(func(t *testing.T, userAgent string, ifNoneMatch string) {
 		defer func() {

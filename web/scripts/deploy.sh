@@ -155,7 +155,32 @@ load_image() {
     fi
 }
 
+# Report the deep check. Never fails the deploy — see wait_for_health.
+wait_for_ready() {
+    local port="$1"
+    local retries=0
+
+    while [ $retries -lt $HEALTH_CHECK_RETRIES ]; do
+        if curl -s -f "http://localhost:${port}/_/ready" >/dev/null 2>&1; then
+            log_success "Container is ready (images live, pages render)"
+            return 0
+        fi
+        retries=$((retries + 1))
+        sleep 2
+    done
+
+    log_warning "Container is alive but not ready: $(curl -s "http://localhost:${port}/_/ready")"
+    log_warning "The site serves pages. The camera origins are not answering."
+    return 0
+}
+
 # Wait for container to be healthy
+#
+# Two probes, because they answer different questions:
+#   /healthcheck is liveness. It must pass, or the container is broken.
+#   /_/ready is the deep check (first fetch cycle done, images live, all six
+#   pages render). It is a warning here: unreachable camera origins are an
+#   alert for a human, never a reason to fail a deploy.
 wait_for_health() {
     local container_id="$1"
     local port="$2"
@@ -166,6 +191,7 @@ wait_for_health() {
     while [ $retries -lt $HEALTH_CHECK_RETRIES ]; do
         if curl -s -f "http://localhost:${port}/healthcheck" >/dev/null 2>&1; then
             log_success "Container is healthy"
+            wait_for_ready "${port}"
             return 0
         fi
         
@@ -238,7 +264,8 @@ if [ "$TARGET" = "local" ]; then
       echo ""
       log_success "Deployment complete!"
       echo "🌐 Server running on: http://localhost:${HOST_PORT}"
-      echo "🔍 Health check: http://localhost:${HOST_PORT}/healthcheck"
+      echo "🔍 Liveness: http://localhost:${HOST_PORT}/healthcheck"
+      echo "🔍 Readiness: http://localhost:${HOST_PORT}/_/ready"
       echo "🔍 Version: http://localhost:${HOST_PORT}/_/version"
       echo ""
       echo "📊 View logs: docker logs -f ${CONTAINER_NAME}"

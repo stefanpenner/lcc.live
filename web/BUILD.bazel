@@ -19,6 +19,7 @@ go_library(
         "//web/udot",
         "//web/ui",
         "@com_github_getsentry_sentry_go//:sentry-go",
+        "@com_github_labstack_echo_v4//:echo",
         "@org_golang_x_sync//errgroup",
     ],
 )
@@ -70,6 +71,7 @@ go_test(
         "//web/server",
         "//web/store",
         "//web/udot",
+        "@com_github_labstack_echo_v4//:echo",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

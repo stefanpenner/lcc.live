@@ -42,7 +42,10 @@ func UDOTRoute(s *store.Store) func(c echo.Context) error {
 func loadUDOT(s *store.Store, canyonID string) UDOTData {
 	roads := SortRoadConditions(FilterRoadConditions(s.GetRoadConditions(canyonID)))
 	events := SortEvents(s.GetEvents(canyonID))
-	canyon := s.Canyon(canyonID)
+	canyon, ok := s.Canyon(canyonID)
+	if !ok {
+		return UDOTData{}
+	}
 	stations := s.GetWeatherStationsForCanyon(canyon)
 	avalanche := s.GetAvalancheDanger()
 	var alta *store.AltaStatus

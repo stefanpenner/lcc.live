@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/labstack/echo/v4"
 	"github.com/stefanpenner/lcc-live/web/alta"
 	"github.com/stefanpenner/lcc-live/web/logger"
 	"github.com/stefanpenner/lcc-live/web/push"
@@ -280,7 +281,7 @@ func initSentry(dev bool) bool {
 func cameraCount(live *store.Store) int {
 	n := 0
 	for _, id := range live.CanyonIDs() {
-		canyon := live.Canyon(id)
+		canyon := live.MustCanyon(id)
 		n += len(canyon.Cameras)
 		if canyon.Status.Src != "" {
 			n++
@@ -471,14 +472,7 @@ func main() {
 		logger.Info("Press Ctrl+C to stop")
 	}
 
-	go func() {
-		if err := app.Start(":" + config.Port); err != nil && err != http.ErrServerClosed {
-			logger.Error(err, "Server error: %v", err)
-			cancel()
-		}
-	}()
-
-	<-sigChan
+	exitCode := serve(app, config.Port, sigChan, gCtx)
 	cancel()
 
 	logger.Info("Shutting down gracefully...")
@@ -500,4 +494,46 @@ func main() {
 
 	logger.Success("Goodbye!")
 	fmt.Println()
+
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+// serve starts the listener and waits for one of three things. It returns the
+// process exit code, so the caller can still shut down gracefully first.
+//
+// A non-zero code matters: this process used to log the listener error, cancel
+// the pollers, and then park on <-sigChan forever. No listener, no pollers,
+// process alive, exit code never set — so Fly never restarted it. web/fly.toml
+// carries [[restart]] policy = "always" to pick the exit up.
+func serve(app *echo.Echo, port string, sigChan <-chan os.Signal, gCtx context.Context) int {
+	serveErr := make(chan error, 1)
+	go func() {
+		err := app.Start(":" + port)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		serveErr <- err
+	}()
+
+	select {
+	case <-sigChan:
+		return 0
+
+	case err := <-serveErr:
+		if err == nil {
+			return 0
+		}
+		logger.Error(err, "Server error: %v", err)
+		return 1
+
+	case <-gCtx.Done():
+		// A poller returned a hard error and the errgroup cancelled the rest,
+		// so nothing will refill the store. Serving stale images forever is
+		// worse than restarting. Safe to select on: we only call cancel()
+		// after this returns, so a firing here means a poller really failed.
+		logger.Error(gCtx.Err(), "background pollers stopped: %v", gCtx.Err())
+		return 1
+	}
 }

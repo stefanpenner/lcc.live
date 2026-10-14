@@ -331,7 +331,7 @@ func Start(cfg ServerConfig) (*echo.Echo, error) {
 
 	mountPublic(e, cfg.Store)
 	mountPush(e, cfg.Push, cfg.DevMode)
-	mountInternal(e)
+	mountInternal(e, cfg.Store)
 	return e, nil
 }
 
@@ -342,19 +342,32 @@ func warnErrorLogger() {
 	}
 }
 
+// usePanicGuard turns a handler panic into a 500.
+//
+// Order matters, and it is the opposite of what reads naturally. Echo runs
+// middleware outermost-first in registration order, so Recover must be
+// registered BEFORE sentryecho to end up outside it: the handler panics,
+// sentryecho captures and repanics (Repanic: true), and Recover turns that
+// repanic into a 500. Register them the other way round and the repanic
+// escapes to net/http's per-connection recover, which drops the connection
+// with no response body.
+//
+// Recover is also unconditional now. It used to be installed only when Sentry
+// was off, so production — the one place it mattered — had no 500 at all. That
+// also took out /healthcheck, which re-enters the stack via e.ServeHTTP, so a
+// panicking canyon route killed the health connection too.
 func usePanicGuard(e *echo.Echo, sentryEnabled bool) {
-	if sentryEnabled {
-		e.Use(sentryecho.New(sentryecho.Options{
-			Repanic: true,
-		}))
-		return
-	}
 	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{
 		DisableStackAll:   false,
 		DisablePrintStack: false,
 		StackSize:         4 << 10, // 4 KB
 		LogLevel:          0,       // Log all panics
 	}))
+	if sentryEnabled {
+		e.Use(sentryecho.New(sentryecho.Options{
+			Repanic: true,
+		}))
+	}
 }
 
 func securityHeaders(devMode bool) echo.MiddlewareFunc {
@@ -580,11 +593,14 @@ func mountPublic(e *echo.Echo, live *store.Store) {
 		mountCanyon(e, live, link.Path+".json", link.ID)
 	}
 
-	e.GET("/image/:id", ImageRoute(live))
-	e.HEAD("/image/:id", ImageRoute(live))
+	// Only these two need image bytes, so only these two sit behind the
+	// warmup gate. See warmup() for why the canyon pages above do not.
+	gate := warmup(live)
+	e.GET("/image/:id", ImageRoute(live), gate)
+	e.HEAD("/image/:id", ImageRoute(live), gate)
 
-	e.GET("/camera/*", CameraRoute(live))
-	e.HEAD("/camera/*", CameraRoute(live))
+	e.GET("/camera/*", CameraRoute(live), gate)
+	e.HEAD("/camera/*", CameraRoute(live), gate)
 
 	e.GET("/api/canyon/:canyon/udot", UDOTRoute(live))
 	e.GET("/healthcheck", HealthCheckRoute(live))
@@ -595,10 +611,11 @@ func mountCanyon(e *echo.Echo, live *store.Store, path, id string) {
 	e.HEAD(path, CanyonRoute(live, id))
 }
 
-func mountInternal(e *echo.Echo) {
+func mountInternal(e *echo.Echo, live *store.Store) {
 	internal := e.Group("/_")
 	internal.Use(noStore)
 	internal.GET("/version", VersionRoute())
+	internal.GET("/ready", ReadyRoute(live))
 	internal.GET("/metrics", echo.WrapHandler(promhttp.Handler()))
 }
 

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +33,17 @@ const (
 	maxImageSize = 10 * 1024 * 1024 // 10MB
 	// User agent to mimic Chrome browser (helps with servers that block non-browser requests)
 	userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	// How long a reader may wait for the first fetch cycle before the store
+	// gives up and answers "not ready". Absolute from NewStore, not per-request.
+	defaultReadyTimeout = 10 * time.Second
 )
+
+// Options configures a Store. The zero value is the production default.
+type Options struct {
+	// ReadyTimeout bounds the wait for the first fetch cycle. Zero means
+	// defaultReadyTimeout.
+	ReadyTimeout time.Duration
+}
 
 // Store manages camera images and provides concurrent access.
 //
@@ -41,31 +52,45 @@ const (
 //   - Each Entry has its own RWMutex; values are replaced (pointer swap), not mutated in place.
 //   - Readers use ShallowSnapshot / Get; treat snapshots as frozen.
 //   - FetchImages is single-flight: overlapping calls skip.
-//   - Ready gate: CAS on isWaitingOnFirstImageReady then imagesReady.Done() at most once.
+//   - Ready gate: a channel closed once, via sync.Once. No accessor waits on it.
+//     Only callers that need image bytes ask, by calling Ready(ctx).
 //   - Dual ETag: HTTPHeaders.ETag = upstream HEAD validator (skip GET);
 //     Image.ETag = content hash (served to clients).
+//
+// What the ready gate is NOT: it is not a precondition of any read. Every
+// accessor below returns whatever it has, at once. Three of the four accessors
+// used to wait on it, and two of those read maps the image fetch never writes,
+// so one unreachable camera origin parked every page handler. See
+// web/tla/StoreGate.tla, property NoPermanentPark.
 type Store struct {
-	client                     *http.Client
-	canyons                    *Canyons
-	index                      map[string]*Entry // Maps camera ID -> Entry
-	nameIndex                  map[string]*Entry // Maps camera slug -> Entry
-	entries                    []*Entry
-	imagesReady                sync.WaitGroup
-	isWaitingOnFirstImageReady atomic.Bool
-	fetchInFlight              atomic.Bool
-	syncCallback               func(duration time.Duration, changed, unchanged, errors int)
-	syncCallbackMu             sync.Mutex
-	roadConditions             map[string][]RoadCondition // Maps canyon -> road conditions
-	roadConditionsMu           sync.RWMutex
-	weatherStationsById        map[int]*WeatherStation    // UDOT station Id -> weather station
-	weatherStationsByStid      map[string]*WeatherStation // MesoWest/Synoptic/NWS stid -> weather station
-	weatherStationsMu          sync.RWMutex
-	events                     map[string][]Event // Maps canyon -> events
-	eventsMu                   sync.RWMutex
-	avalancheDanger            *AvalancheDanger
-	avalancheDangerMu          sync.RWMutex
-	altaStatus                 *AltaStatus
-	altaStatusMu               sync.RWMutex
+	client    *http.Client
+	canyons   *Canyons
+	index     map[string]*Entry // Maps camera ID -> Entry
+	nameIndex map[string]*Entry // Maps camera slug -> Entry
+	entries   []*Entry
+
+	// Ready gate. close() of a closed channel panics, so readyOnce is what
+	// makes "open at most once" structural rather than a correctly-written CAS.
+	ready        chan struct{} // closed once: first cycle done OR readyBy elapsed
+	readyOnce    sync.Once
+	firstCycle   atomic.Bool // IsReady(): a real fetch cycle completed
+	readyBy      time.Time   // absolute startup deadline, fixed in NewStore
+	readyTimeout time.Duration
+
+	fetchInFlight         atomic.Bool
+	syncCallback          func(duration time.Duration, changed, unchanged, errors int)
+	syncCallbackMu        sync.Mutex
+	roadConditions        map[string][]RoadCondition // Maps canyon -> road conditions
+	roadConditionsMu      sync.RWMutex
+	weatherStationsById   map[int]*WeatherStation    // UDOT station Id -> weather station
+	weatherStationsByStid map[string]*WeatherStation // MesoWest/Synoptic/NWS stid -> weather station
+	weatherStationsMu     sync.RWMutex
+	events                map[string][]Event // Maps canyon -> events
+	eventsMu              sync.RWMutex
+	avalancheDanger       *AvalancheDanger
+	avalancheDangerMu     sync.RWMutex
+	altaStatus            *AltaStatus
+	altaStatusMu          sync.RWMutex
 }
 
 // Entry represents a single camera's cached data
@@ -74,18 +99,23 @@ type Entry struct {
 	Image       *Image
 	HTTPHeaders *HTTPHeaders
 	FetchedAt   time.Time
-	ID          string
-	mu          sync.RWMutex
+	// LastSuccessAt is when upstream last answered for this camera, whether or
+	// not the bytes changed. FetchedAt cannot serve this role: it only advances
+	// when the image content changes, so a stable camera looks stale forever.
+	LastSuccessAt time.Time
+	ID            string
+	mu            sync.RWMutex
 }
 
 // EntrySnapshot is an immutable snapshot of an Entry's state
 type EntrySnapshot struct {
-	Camera      *Camera
-	Image       *Image
-	HTTPHeaders *HTTPHeaders
-	FetchedAt   time.Time
-	ID          string
-	ETag        string
+	Camera        *Camera
+	Image         *Image
+	HTTPHeaders   *HTTPHeaders
+	FetchedAt     time.Time
+	LastSuccessAt time.Time
+	ID            string
+	ETag          string
 }
 
 // ShallowSnapshot returns a shallow snapshot of the entry's current state
@@ -113,11 +143,12 @@ func (e *Entry) ShallowSnapshot() EntrySnapshot {
 	// * we don't need to copy the image bytes, as all consumers of the camera will share the same underlying image bytes.
 	// * once the images changes, the entry's image pointer is updated, but all existing EntrySnpashots remain unchanged.
 	return EntrySnapshot{
-		Camera:      e.Camera,
-		Image:       e.Image,
-		HTTPHeaders: e.HTTPHeaders,
-		FetchedAt:   e.FetchedAt,
-		ID:          e.ID,
+		Camera:        e.Camera,
+		Image:         e.Image,
+		HTTPHeaders:   e.HTTPHeaders,
+		FetchedAt:     e.FetchedAt,
+		LastSuccessAt: e.LastSuccessAt,
+		ID:            e.ID,
 	}
 }
 
@@ -148,6 +179,11 @@ func NewStoreFromFile(f fs.FS, filepath string) (*Store, error) {
 
 // NewStore creates a new store with the given canyons configuration
 func NewStore(canyons *Canyons) *Store {
+	return NewStoreWithOptions(canyons, Options{})
+}
+
+// NewStoreWithOptions creates a new store with explicit options.
+func NewStoreWithOptions(canyons *Canyons, opts Options) *Store {
 	// store initialization doesn't need to be threadsafe, as the store is only
 	// accessed from a single thread during intializations.
 	//
@@ -217,7 +253,15 @@ func NewStore(canyons *Canyons) *Store {
 		},
 	}
 
+	readyTimeout := opts.ReadyTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = defaultReadyTimeout
+	}
+
 	store := &Store{
+		ready:                 make(chan struct{}),
+		readyBy:               time.Now().Add(readyTimeout),
+		readyTimeout:          readyTimeout,
 		entries:               entries,
 		index:                 index,
 		nameIndex:             nameIndex,
@@ -231,9 +275,6 @@ func NewStore(canyons *Canyons) *Store {
 			Transport: transport,
 		},
 	}
-
-	store.imagesReady.Add(1) // wait for first signal
-	store.isWaitingOnFirstImageReady.Store(true)
 
 	// Set metrics
 	metrics.StoreEntriesTotal.Set(float64(len(entries)))
@@ -251,13 +292,87 @@ func (s *Store) CanyonIDs() []string {
 	return s.canyons.IDs()
 }
 
-// Canyon returns the canyon with the given name.
-func (s *Store) Canyon(id string) *Canyon {
+// Canyon returns the canyon with the given id, and whether it exists.
+// Handlers must use this form: the served canyon list in the server and the
+// canyon list in the config are maintained independently, so an unknown id is
+// a 404, never a panic in a request goroutine.
+func (s *Store) Canyon(id string) (*Canyon, bool) {
+	return s.canyons.Get(id)
+}
+
+// MustCanyon returns the canyon with the given id and panics if it is unknown.
+// For boot and tests only, where the id comes from CanyonIDs() and a missing
+// canyon is a programming error worth crashing on.
+func (s *Store) MustCanyon(id string) *Canyon {
 	canyon, ok := s.canyons.Get(id)
 	if !ok {
 		panic("invalid canyon: " + id)
 	}
 	return canyon
+}
+
+// gateOpen reports whether the ready gate has been opened. Non-blocking.
+func (s *Store) gateOpen() bool {
+	select {
+	case <-s.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// openGate opens the ready gate for every waiter, exactly once.
+//
+// completedCycle distinguishes the two ways the gate opens, and they are not
+// the same thing. A completed cycle means the store holds data. The deadline
+// means only that nobody will wait any longer. IsReady() tracks the former, so
+// a deadline open answers callers 503 "warming up" instead of parking them.
+func (s *Store) openGate(completedCycle bool) {
+	if completedCycle {
+		s.firstCycle.Store(true)
+		metrics.ImagesReady.Set(1)
+	} else if !s.gateOpen() {
+		metrics.StoreReadyDeadlineTotal.Inc()
+	}
+	s.readyOnce.Do(func() { close(s.ready) })
+}
+
+// Ready reports whether the store holds data from a completed fetch cycle.
+//
+// It waits at most until readyBy, which is absolute from NewStore, so a request
+// arriving late does not restart the clock. A false return means "answer not
+// ready now" and never "wait longer". Three outcomes, all bounded:
+//   - the first cycle finished: true
+//   - ctx was cancelled (the client went away): false, immediately
+//   - readyBy elapsed: false, and the gate opens so no later caller waits
+func (s *Store) Ready(ctx context.Context) bool {
+	if s.gateOpen() {
+		return s.firstCycle.Load()
+	}
+
+	start := time.Now()
+	defer func() { metrics.StoreReadyWaitSeconds.Observe(time.Since(start).Seconds()) }()
+
+	wait := time.Until(s.readyBy)
+	if wait <= 0 {
+		s.openGate(false)
+		return s.firstCycle.Load()
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-s.ready:
+		return s.firstCycle.Load()
+	case <-ctx.Done():
+		// Per-reader, not global: a client disconnect must not decide that the
+		// store has given up on warming for everyone else.
+		return false
+	case <-timer.C:
+		s.openGate(false)
+		return s.firstCycle.Load()
+	}
 }
 
 // FetchImages fetches images for all cameras concurrently.
@@ -277,11 +392,7 @@ func (s *Store) FetchImages(ctx context.Context) {
 	startTime := time.Now()
 
 	var wg sync.WaitGroup
-	var (
-		changedCount   int32
-		errorCount     int32
-		unchangedCount int32
-	)
+	counters := fetchCounters{}
 
 	for i := range s.entries {
 		entry := s.entries[i]
@@ -291,189 +402,29 @@ func (s *Store) FetchImages(ctx context.Context) {
 		}
 		wg.Add(1)
 
-		go func(entry *Entry) {
+		// Metric identity is read here, on the loop goroutine, so the recover
+		// below can attribute a panic that happens before the fetch reads
+		// anything. Camera is immutable after NewStore.
+		labels := newFetchLabels(entry.Camera)
+
+		go func(entry *Entry, labels fetchLabels) {
 			defer wg.Done()
+			defer s.recoverCameraFetch(labels, &counters)
 
 			// Track concurrent fetches
 			metrics.ConcurrentFetches.Inc()
 			defer metrics.ConcurrentFetches.Dec()
 
-			// Check if context is already cancelled before starting work
-			if ctx.Err() != nil {
-				return
-			}
-
-			// lock while reading
-			// let's simply copy the structs we need for the long-lived function,
-			// then unlock immediately after copying when we update, we will relock
-			var src string
-			var headers HTTPHeaders
-			var camera *Camera
-
-			entry.Read(func(entry *Entry) {
-				src = entry.Camera.Src // Copy
-				camera = entry.Camera  // Copy pointer (safe to use for reading)
-				// TODO: explore option of an explicit copy via Copy() or Snapshot(), vs the current implicit approach
-				headers = *entry.HTTPHeaders // Copy
-			})
-
-			// Extract origin and camera info for metrics
-			origin := metrics.ExtractOrigin(src)
-			cameraName := camera.Alt
-			if cameraName == "" {
-				cameraName = camera.ID
-			}
-			canyon := camera.Canyon
-
-			// Start timing for per-camera metrics
-			cameraStartTime := time.Now()
-
-			headCtx, cancel := context.WithTimeout(ctx, headRequestTimeout)
-			defer cancel()
-			headReq, err := http.NewRequestWithContext(headCtx, "HEAD", src, nil)
-			if err != nil {
-				atomic.AddInt32(&errorCount, 1)
-				metrics.ImageFetchErrorsTotal.WithLabelValues("head_request").Inc()
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "head_request").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-
-			// Set User-Agent to mimic Chrome browser
-			headReq.Header.Set("User-Agent", userAgent)
-
-			headResp, err := s.client.Do(headReq)
-			if err != nil {
-				// Check if error is due to context cancellation
-				if ctx.Err() != nil {
-					return
-				}
-				atomic.AddInt32(&errorCount, 1)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "connection").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-
-			_ = headResp.Body.Close()
-
-			newETag := headResp.Header.Get("ETag")
-
-			if newETag != "" && newETag == headers.ETag {
-				atomic.AddInt32(&unchangedCount, 1)
-				// Record metrics for unchanged image
-				cameraDuration := time.Since(cameraStartTime).Seconds()
-				metrics.CameraFetchDuration.WithLabelValues(cameraName, canyon).Observe(cameraDuration)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "unchanged").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "success").Inc()
-				metrics.OriginFetchDuration.WithLabelValues(origin).Observe(cameraDuration)
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(1)
-				return
-			}
-
-			getCtx, cancel := context.WithTimeout(ctx, getRequestTimeout)
-			defer cancel()
-			getReq, err := http.NewRequestWithContext(getCtx, "GET", src, nil)
-			if err != nil {
-				atomic.AddInt32(&errorCount, 1)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "get_request").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-
-			// Set User-Agent to mimic Chrome browser
-			getReq.Header.Set("User-Agent", userAgent)
-
-			resp, err := s.client.Do(getReq)
-			if err != nil {
-				// Check if error is due to context cancellation
-				if ctx.Err() != nil {
-					return
-				}
-				atomic.AddInt32(&errorCount, 1)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "connection").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-			defer func() {
-				_ = resp.Body.Close()
-			}()
-
-			if resp.StatusCode != http.StatusOK {
-				atomic.AddInt32(&errorCount, 1)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "bad_status").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-
-			contentType := resp.Header.Get("Content-Type")
-
-			imageBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxImageSize))
-			if err != nil {
-				atomic.AddInt32(&errorCount, 1)
-				metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
-				metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
-				metrics.OriginErrorsByType.WithLabelValues(origin, "read_body").Inc()
-				metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
-				return
-			}
-			// Always use actual body length — upstream Content-Length can be wrong or -1.
-			contentLength := int64(len(imageBytes))
-			// Image.ETag = content hash (clients / If-None-Match).
-			// HTTPHeaders.ETag = upstream HEAD ETag (next-cycle skip).
-			etag := "\"" + strconv.FormatUint(xxhash.Sum64(imageBytes), 10) + "\""
-			entry.Write(func(entry *Entry) {
-				// Only update FetchedAt when image content actually changed
-				if entry.Image.ETag != etag {
-					entry.FetchedAt = time.Now()
-				}
-				// replace headers
-				entry.HTTPHeaders = &HTTPHeaders{
-					Status:        http.StatusOK,
-					ContentType:   contentType,
-					ContentLength: contentLength,
-					ETag:          newETag,
-				}
-				// replace image
-				entry.Image = &Image{
-					Bytes: imageBytes,
-					ETag:  etag,
-					Src:   entry.Image.Src,
-				}
-			})
-			atomic.AddInt32(&changedCount, 1)
-
-			// Record success metrics
-			cameraDuration := time.Since(cameraStartTime).Seconds()
-			imageSize := float64(len(imageBytes))
-
-			metrics.CameraFetchDuration.WithLabelValues(cameraName, canyon).Observe(cameraDuration)
-			metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "success").Inc()
-			metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(1)
-			metrics.CameraLastSuccessTimestamp.WithLabelValues(cameraName, canyon).SetToCurrentTime()
-			metrics.CameraImageSizeBytes.WithLabelValues(cameraName, canyon).Set(imageSize)
-
-			metrics.OriginFetchTotal.WithLabelValues(origin, "success").Inc()
-			metrics.OriginFetchDuration.WithLabelValues(origin).Observe(cameraDuration)
-			metrics.ImageFetchSizeBytes.Observe(imageSize)
-		}(entry)
+			fetchOne(s, ctx, entry, labels, &counters)
+		}(entry, labels)
 	}
 	wg.Wait()
-	// CAS: Done() at most once (see web/tla/StoreReady.tla)
-	if s.isWaitingOnFirstImageReady.CompareAndSwap(true, false) {
-		s.imagesReady.Done()
-		metrics.ImagesReady.Set(1)
-	}
+	s.openGate(true)
+
 	duration := time.Since(startTime)
+	changedCount := atomic.LoadInt32(&counters.changed)
+	unchangedCount := atomic.LoadInt32(&counters.unchanged)
+	errorCount := atomic.LoadInt32(&counters.errors)
 
 	// Record metrics
 	timer.Observe(duration.Seconds())
@@ -504,6 +455,231 @@ func (s *Store) FetchImages(ctx context.Context) {
 	s.syncCallbackMu.Unlock()
 }
 
+// fetchCounters are one cycle's tallies. Written from every fetch goroutine.
+type fetchCounters struct {
+	changed   int32
+	errors    int32
+	unchanged int32
+}
+
+// fetchLabels is a camera's metric identity.
+type fetchLabels struct {
+	camera string
+	canyon string
+	origin string
+}
+
+func newFetchLabels(camera *Camera) fetchLabels {
+	name := camera.Alt
+	if name == "" {
+		name = camera.ID
+	}
+	return fetchLabels{
+		camera: name,
+		canyon: camera.Canyon,
+		origin: metrics.ExtractOrigin(camera.Src),
+	}
+}
+
+// fetchOne is the seam tests use to inject a panicking fetch.
+var fetchOne = (*Store).fetchEntry
+
+// recoverCameraFetch keeps one camera's panic from killing the process.
+//
+// Be precise about what this buys. The deferred wg.Done() is registered first,
+// so it already runs during unwinding and the ready gate was never at risk.
+// This buys process survival and attribution. web/tla/StoreGate.tla checks the
+// other half: with the deadline present, a panic that skips Done() still leaves
+// every reader answerable (NoPermanentPark) and still leaves the store without
+// data (EventuallyReady fails). Only the recover keeps the fetch loop alive.
+func (s *Store) recoverCameraFetch(labels fetchLabels, counters *fetchCounters) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	atomic.AddInt32(&counters.errors, 1)
+	metrics.CameraFetchPanicsTotal.WithLabelValues(labels.camera, labels.canyon).Inc()
+	metrics.CameraAvailability.WithLabelValues(labels.camera, labels.canyon).Set(0)
+	logger.Error(fmt.Sprintf("panic fetching camera %q (canyon %s): %v\n%s",
+		labels.camera, labels.canyon, r, debug.Stack()))
+}
+
+// fetchEntry fetches one camera: HEAD to check the upstream ETag, then GET only
+// when it changed.
+func (s *Store) fetchEntry(ctx context.Context, entry *Entry, labels fetchLabels, counters *fetchCounters) {
+	changedCount := &counters.changed
+	errorCount := &counters.errors
+	unchangedCount := &counters.unchanged
+	cameraName := labels.camera
+	canyon := labels.canyon
+	origin := labels.origin
+
+	// Check if context is already cancelled before starting work
+	if ctx.Err() != nil {
+		return
+	}
+
+	// lock while reading
+	// let's simply copy the structs we need for the long-lived function,
+	// then unlock immediately after copying when we update, we will relock
+	var src string
+	var headers HTTPHeaders
+
+	entry.Read(func(entry *Entry) {
+		src = entry.Camera.Src // Copy
+		// TODO: explore option of an explicit copy via Copy() or Snapshot(), vs the current implicit approach
+		headers = *entry.HTTPHeaders // Copy
+	})
+
+	// Start timing for per-camera metrics
+	cameraStartTime := time.Now()
+
+	headCtx, cancel := context.WithTimeout(ctx, headRequestTimeout)
+	defer cancel()
+	headReq, err := http.NewRequestWithContext(headCtx, "HEAD", src, nil)
+	if err != nil {
+		atomic.AddInt32(errorCount, 1)
+		metrics.ImageFetchErrorsTotal.WithLabelValues("head_request").Inc()
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "head_request").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+
+	// Set User-Agent to mimic Chrome browser
+	headReq.Header.Set("User-Agent", userAgent)
+
+	headResp, err := s.client.Do(headReq)
+	if err != nil {
+		// Check if error is due to context cancellation
+		if ctx.Err() != nil {
+			return
+		}
+		atomic.AddInt32(errorCount, 1)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "connection").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+
+	_ = headResp.Body.Close()
+
+	newETag := headResp.Header.Get("ETag")
+
+	if newETag != "" && newETag == headers.ETag {
+		atomic.AddInt32(unchangedCount, 1)
+		// Upstream answered. The bytes did not change, so FetchedAt must
+		// not move, but "we heard from this camera" must. Without this,
+		// every stable-ETag camera looks permanently stale to both the
+		// freshness metric and /_/ready.
+		entry.Write(func(entry *Entry) { entry.LastSuccessAt = time.Now() })
+		metrics.CameraLastSuccessTimestamp.WithLabelValues(cameraName, canyon).SetToCurrentTime()
+		// Record metrics for unchanged image
+		cameraDuration := time.Since(cameraStartTime).Seconds()
+		metrics.CameraFetchDuration.WithLabelValues(cameraName, canyon).Observe(cameraDuration)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "unchanged").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "success").Inc()
+		metrics.OriginFetchDuration.WithLabelValues(origin).Observe(cameraDuration)
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(1)
+		return
+	}
+
+	getCtx, cancel := context.WithTimeout(ctx, getRequestTimeout)
+	defer cancel()
+	getReq, err := http.NewRequestWithContext(getCtx, "GET", src, nil)
+	if err != nil {
+		atomic.AddInt32(errorCount, 1)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "get_request").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+
+	// Set User-Agent to mimic Chrome browser
+	getReq.Header.Set("User-Agent", userAgent)
+
+	resp, err := s.client.Do(getReq)
+	if err != nil {
+		// Check if error is due to context cancellation
+		if ctx.Err() != nil {
+			return
+		}
+		atomic.AddInt32(errorCount, 1)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "connection").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		atomic.AddInt32(errorCount, 1)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "bad_status").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+
+	imageBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxImageSize))
+	if err != nil {
+		atomic.AddInt32(errorCount, 1)
+		metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "error").Inc()
+		metrics.OriginFetchTotal.WithLabelValues(origin, "error").Inc()
+		metrics.OriginErrorsByType.WithLabelValues(origin, "read_body").Inc()
+		metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(0)
+		return
+	}
+	// Always use actual body length — upstream Content-Length can be wrong or -1.
+	contentLength := int64(len(imageBytes))
+	// Image.ETag = content hash (clients / If-None-Match).
+	// HTTPHeaders.ETag = upstream HEAD ETag (next-cycle skip).
+	etag := "\"" + strconv.FormatUint(xxhash.Sum64(imageBytes), 10) + "\""
+	entry.Write(func(entry *Entry) {
+		entry.LastSuccessAt = time.Now()
+		// Only update FetchedAt when image content actually changed
+		if entry.Image.ETag != etag {
+			entry.FetchedAt = time.Now()
+		}
+		// replace headers
+		entry.HTTPHeaders = &HTTPHeaders{
+			Status:        http.StatusOK,
+			ContentType:   contentType,
+			ContentLength: contentLength,
+			ETag:          newETag,
+		}
+		// replace image
+		entry.Image = &Image{
+			Bytes: imageBytes,
+			ETag:  etag,
+			Src:   entry.Image.Src,
+		}
+	})
+	atomic.AddInt32(changedCount, 1)
+
+	// Record success metrics
+	cameraDuration := time.Since(cameraStartTime).Seconds()
+	imageSize := float64(len(imageBytes))
+
+	metrics.CameraFetchDuration.WithLabelValues(cameraName, canyon).Observe(cameraDuration)
+	metrics.CameraFetchTotal.WithLabelValues(cameraName, canyon, "success").Inc()
+	metrics.CameraAvailability.WithLabelValues(cameraName, canyon).Set(1)
+	metrics.CameraLastSuccessTimestamp.WithLabelValues(cameraName, canyon).SetToCurrentTime()
+	metrics.CameraImageSizeBytes.WithLabelValues(cameraName, canyon).Set(imageSize)
+
+	metrics.OriginFetchTotal.WithLabelValues(origin, "success").Inc()
+	metrics.OriginFetchDuration.WithLabelValues(origin).Observe(cameraDuration)
+	metrics.ImageFetchSizeBytes.Observe(imageSize)
+}
+
 // SetSyncCallback sets a callback to be called after each sync
 func (s *Store) SetSyncCallback(cb func(duration time.Duration, changed, unchanged, errors int)) {
 	s.syncCallbackMu.Lock()
@@ -511,11 +687,15 @@ func (s *Store) SetSyncCallback(cb func(duration time.Duration, changed, unchang
 	s.syncCallbackMu.Unlock()
 }
 
-// IsReady returns true if the store has completed its initial image fetch cycle
-// (success or total failure). Get() unblocks when ready.
-// Healthcheck also requires HasAnyLiveImage() — see server health route.
+// IsReady reports whether a real fetch cycle has completed. It is false when
+// the ready gate opened on the startup deadline instead, which is the whole
+// point of tracking it separately from the gate.
+//
+// No accessor blocks on this. /healthcheck does not consult it either: a cold
+// process renders real pages, and depooling the only machine while it warms
+// serves nobody. /_/ready is where this belongs.
 func (s *Store) IsReady() bool {
-	return !s.isWaitingOnFirstImageReady.Load()
+	return s.firstCycle.Load()
 }
 
 // HasAnyLiveImage reports whether any non-iframe camera has a successful image.
@@ -536,7 +716,47 @@ func (s *Store) HasAnyLiveImage() bool {
 	return false
 }
 
-// Get retrieves a snapshot of the camera entry with the given ID
+// LiveImageCount reports how many non-iframe cameras hold a successful image,
+// and how many are expected. Per-entry locks only, no store-wide lock, so this
+// is safe to call from a request while a fetch cycle writes.
+func (s *Store) LiveImageCount() (live, total int) {
+	for _, entry := range s.entries {
+		if entry.Camera != nil && entry.Camera.Kind == "iframe" {
+			continue
+		}
+		total++
+		ok := false
+		entry.Read(func(e *Entry) {
+			ok = e.HTTPHeaders != nil && e.HTTPHeaders.Status == http.StatusOK &&
+				e.Image != nil && len(e.Image.Bytes) > 0
+		})
+		if ok {
+			live++
+		}
+	}
+	return live, total
+}
+
+// NewestSuccessAge reports how long ago any camera last heard from upstream.
+// It returns false when no camera has ever succeeded.
+func (s *Store) NewestSuccessAge() (time.Duration, bool) {
+	var newest time.Time
+	for _, entry := range s.entries {
+		if entry.Camera != nil && entry.Camera.Kind == "iframe" {
+			continue
+		}
+		entry.Read(func(e *Entry) {
+			if e.LastSuccessAt.After(newest) {
+				newest = e.LastSuccessAt
+			}
+		})
+	}
+	if newest.IsZero() {
+		return 0, false
+	}
+	return time.Since(newest), true
+}
+
 // slugify converts a camera name to a URL-safe slug
 func slugify(name string) string {
 	// Convert to lowercase
@@ -552,9 +772,10 @@ func slugify(name string) string {
 	return slug
 }
 
+// Get returns a snapshot of a camera entry. It never waits: a cold store
+// answers at once with an entry whose Image is empty, and the caller decides
+// what that means. Callers that need bytes ask Ready(ctx) first.
 func (s *Store) Get(cameraID string) (EntrySnapshot, bool) {
-	s.imagesReady.Wait()
-
 	// First try direct ID lookup
 	entry, exists := s.index[cameraID]
 	if exists {
@@ -594,23 +815,31 @@ func (s *Store) GetRoadConditions(canyon string) []RoadCondition {
 // StoreWeatherStationsById indexes UDOT weather stations by their Id for lookup by cameras.
 // Each station is copied so the caller's slice can be discarded safely.
 func (s *Store) StoreWeatherStationsById(stations []WeatherStation) {
-	s.weatherStationsMu.Lock()
-	defer s.weatherStationsMu.Unlock()
-
+	// Build outside the lock, swap under it, log after it. logger.Muted reaches
+	// stdout in production and an unbuffered bubbletea channel in dev, so a
+	// stalled log sink must never be reached while this writer holds the lock:
+	// Go queues new RLock callers behind a waiting writer, which would freeze
+	// every canyon page in GetWeatherStationsForCanyon.
 	m := make(map[int]*WeatherStation, len(stations))
 	for i := range stations {
 		cp := stations[i]
 		m[cp.Id] = &cp
 	}
+
+	s.weatherStationsMu.Lock()
 	s.weatherStationsById = m
+	s.weatherStationsMu.Unlock()
+
 	logger.Muted("Indexed %d weather stations by Id", len(m))
 }
 
 // StoreWeatherStationsByStid indexes MesoWest/Synoptic/NWS stations by stid.
 // Merges into the existing map so a partial poll does not wipe other stids.
 func (s *Store) StoreWeatherStationsByStid(stations []WeatherStation) {
+	// The merge has to happen under the lock, so only the log moves out. Note
+	// the explicit Unlock instead of defer: logging while holding this lock
+	// blocks every canyon page. See StoreWeatherStationsById.
 	s.weatherStationsMu.Lock()
-	defer s.weatherStationsMu.Unlock()
 
 	if s.weatherStationsByStid == nil {
 		s.weatherStationsByStid = make(map[string]*WeatherStation)
@@ -628,12 +857,16 @@ func (s *Store) StoreWeatherStationsByStid(stations []WeatherStation) {
 		}
 		s.weatherStationsByStid[stid] = &cp
 	}
-	logger.Muted("Indexed %d weather stations by stid (total %d)", len(stations), len(s.weatherStationsByStid))
+	total := len(s.weatherStationsByStid)
+	s.weatherStationsMu.Unlock()
+
+	logger.Muted("Indexed %d weather stations by stid (total %d)", len(stations), total)
 }
 
 // SynopticStids returns the unique non-empty synopticStid values from all cameras.
 func (s *Store) SynopticStids() []string {
-	s.imagesReady.Wait()
+	// No gate: entry.Camera is immutable after NewStore, so this answer is
+	// already final before the first fetch cycle starts.
 	seen := make(map[string]struct{})
 	var out []string
 	for _, e := range s.entries {
@@ -677,7 +910,9 @@ func (s *Store) resolveStation(udotID *int, stid *string) *WeatherStation {
 // Prefers MesoWest/Synoptic/NWS stid when available; falls back to UDOT RWIS.
 // The returned pointer is not aliased into the store map.
 func (s *Store) GetWeatherStation(cameraID string) *WeatherStation {
-	s.imagesReady.Wait()
+	// No gate: the weather maps are written by the UDOT and synoptic pollers,
+	// never by FetchImages. Waiting on the image cycle here made a dead camera
+	// origin park every camera page.
 
 	entry, exists := s.index[cameraID]
 	if !exists {
@@ -709,8 +944,7 @@ func (s *Store) GetWeatherStationsForCanyon(canyon *Canyon) map[string]*WeatherS
 		return nil
 	}
 
-	s.imagesReady.Wait()
-
+	// No gate: see GetWeatherStation.
 	s.weatherStationsMu.RLock()
 	defer s.weatherStationsMu.RUnlock()
 

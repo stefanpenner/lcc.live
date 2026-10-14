@@ -34,13 +34,26 @@ kill_timeout = '5s'
   force_https = true
   min_machines_running = 1
   processes = ['app']
+  # Liveness only. This check depools the single machine, so it must never
+  # depend on camera origins. Freshness lives in /_/ready and in
+  # lcc_camera_availability, which alert a human instead.
+  #
+  # interval 30s -> 15s and timeout 5s -> 2s are affordable because the check
+  # is now one page render instead of six plus a store scan. A wedged process
+  # is detected in ~30s instead of ~90s.
   [[http_service.checks]]
-    grace_period = "10s"
-    interval = "30s"
+    grace_period = "15s"
+    interval = "15s"
     method = "GET"
-    timeout = "5s"
+    timeout = "2s"
     path = "/healthcheck"
 
 [[vm]]
   size = 'shared-cpu-1x'
 
+
+# A failed listener and a poller collapse now exit non-zero (web/main.go), so
+# the machine must come back rather than sit alive with nothing serving.
+[[restart]]
+  policy = "always"
+  retries = 10

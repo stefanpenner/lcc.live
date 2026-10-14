@@ -105,7 +105,10 @@ func shotNeighbors(s *store.Store, cam *store.Camera) (prev, next *ShotNeighbor)
 	if cam == nil || cam.Canyon == "" {
 		return nil, nil
 	}
-	canyon := s.Canyon(cam.Canyon)
+	canyon, ok := s.Canyon(cam.Canyon)
+	if !ok {
+		return nil, nil
+	}
 	cams := canyon.Cameras
 	n := len(cams)
 	if n < 2 {

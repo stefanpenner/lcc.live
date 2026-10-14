@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/stefanpenner/lcc-live/web/push"
 	"github.com/stefanpenner/lcc-live/web/server"
 	"github.com/stefanpenner/lcc-live/web/store"
@@ -281,8 +282,8 @@ func TestApplicationStartup(t *testing.T) {
 		assert.NotNil(t, testStore)
 
 		// Verify canyons are loaded
-		lcc := testStore.Canyon("LCC")
-		bcc := testStore.Canyon("BCC")
+		lcc := testStore.MustCanyon("LCC")
+		bcc := testStore.MustCanyon("BCC")
 		assert.NotEmpty(t, lcc.Name)
 		assert.NotEmpty(t, bcc.Name)
 	})
@@ -341,13 +342,17 @@ func TestApplicationStartup(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Test that routes are accessible (even if images not yet fetched)
-		// The healthcheck should return 503 if images aren't ready
+		// /healthcheck is liveness only: a cold store still renders pages, so
+		// this is 200 before the first fetch cycle. /_/ready is where "the
+		// store holds images" is reported, and it is 503 here.
 		req := httptest.NewRequest("GET", "/healthcheck", nil)
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusOK, rec.Code)
 
-		// Should be 503 since we haven't fetched images yet
+		req = httptest.NewRequest("GET", "/_/ready", nil)
+		rec = httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	})
 }
@@ -527,4 +532,76 @@ func TestFilterEventsByCanyon(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServeErrorExits pins that the process stops when it cannot serve.
+//
+// Before this change main logged the listener error, cancelled every poller,
+// then parked on <-sigChan forever: no listener, no pollers, process alive,
+// exit code never set. Fly saw a healthy machine and never restarted it.
+func TestServeErrorExits(t *testing.T) {
+	// returnsWithin keeps a regression from hanging the whole test binary,
+	// because "parks forever" is the bug under test.
+	returnsWithin := func(t *testing.T, what string, fn func() int) int {
+		t.Helper()
+		out := make(chan int, 1)
+		go func() { out <- fn() }()
+		select {
+		case code := <-out:
+			return code
+		case <-time.After(5 * time.Second):
+			t.Fatalf("serve parked on %s instead of returning an exit code", what)
+			return -1
+		}
+	}
+
+	t.Run("listener error exits 1", func(t *testing.T) {
+		app := echo.New()
+		app.HideBanner = true
+		sigChan := make(chan os.Signal, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		code := returnsWithin(t, "a listener error", func() int {
+			return serve(app, "not-a-port", sigChan, ctx)
+		})
+		assert.Equal(t, 1, code, "a dead listener must exit non-zero so Fly restarts us")
+	})
+
+	t.Run("poller collapse exits 1", func(t *testing.T) {
+		app := echo.New()
+		app.HideBanner = true
+		defer func() { _ = app.Close() }()
+		sigChan := make(chan os.Signal, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel() // an errgroup poller returned a hard error
+		}()
+
+		code := returnsWithin(t, "poller collapse", func() int {
+			return serve(app, "0", sigChan, ctx)
+		})
+		assert.Equal(t, 1, code, "nothing refills the store, so restart beats serving forever")
+	})
+
+	t.Run("signal exits 0", func(t *testing.T) {
+		app := echo.New()
+		app.HideBanner = true
+		defer func() { _ = app.Close() }()
+		sigChan := make(chan os.Signal, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			sigChan <- os.Interrupt
+		}()
+
+		code := returnsWithin(t, "SIGINT", func() int {
+			return serve(app, "0", sigChan, ctx)
+		})
+		assert.Equal(t, 0, code, "an operator shutdown is not a failure")
+	})
 }

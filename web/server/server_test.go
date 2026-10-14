@@ -138,7 +138,7 @@ func TestHealthCheckStates(t *testing.T) {
 		expectedBody   string
 	}{
 		{
-			name: "not ready - images not fetched",
+			name: "images not fetched - health stays 200",
 			setupStore: func() *store.Store {
 				imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "image/jpeg")
@@ -158,11 +158,14 @@ func TestHealthCheckStates(t *testing.T) {
 					},
 					BCC: store.Canyon{Name: "Big Cottonwood Canyon"},
 				}
-				// Don't fetch images - store should not be ready
+				// Don't fetch images - the page still renders, so health is 200.
 				return store.NewStore(canyons)
 			},
-			expectedStatus: http.StatusServiceUnavailable,
-			expectedBody:   "not ready",
+			// A cold process serves real canyon pages. /healthcheck drives Fly
+			// proxy routing on the only machine, so warming up must never
+			// depool it. Readiness lives at /_/ready.
+			expectedStatus: http.StatusOK,
+			expectedBody:   "OK",
 		},
 		{
 			name: "ready - images fetched",
@@ -195,7 +198,7 @@ func TestHealthCheckStates(t *testing.T) {
 			expectedBody:   "OK",
 		},
 		{
-			name: "ready but all cameras failed - no live images",
+			name: "all cameras failed - health stays 200, readiness does not",
 			setupStore: func() *store.Store {
 				imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusInternalServerError)
@@ -215,8 +218,11 @@ func TestHealthCheckStates(t *testing.T) {
 				testStore.FetchImages(context.Background())
 				return testStore
 			},
-			expectedStatus: http.StatusServiceUnavailable,
-			expectedBody:   "No live camera images",
+			// Every camera origin is down and the site still serves cached
+			// pages. Depooling the one machine here cannot help a user, so
+			// this is an alert (/_/ready + lcc_camera_availability), not a 503.
+			expectedStatus: http.StatusOK,
+			expectedBody:   "OK",
 		},
 		{
 			name: "no cameras configured",
@@ -386,7 +392,7 @@ func TestImageRoute_GET_Success(t *testing.T) {
 	srv := &http.Server{Handler: app}
 
 	// Get the camera ID
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	req := httptest.NewRequest("GET", "/image/"+cameraID, nil)
 	rec := httptest.NewRecorder()
@@ -447,7 +453,7 @@ func TestImageRoute_HEAD_Success(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	req := httptest.NewRequest("HEAD", "/image/"+cameraID, nil)
 	rec := httptest.NewRecorder()
@@ -507,7 +513,7 @@ func TestImageRoute_NotModified(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	// Get the ETag from the first request
 	snapshot, _ := testStore.Get(cameraID)
@@ -586,7 +592,7 @@ func TestImageRoute_ETagCaching(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	// First request - should return full image
 	req1 := httptest.NewRequest("GET", "/image/"+cameraID, nil)
@@ -653,7 +659,7 @@ func TestImageRoute_CacheHeaders(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	req := httptest.NewRequest("GET", "/image/"+cameraID, nil)
 	rec := httptest.NewRecorder()
@@ -712,7 +718,7 @@ func TestImageRoute_LastModifiedHeader(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	req := httptest.NewRequest("GET", "/image/"+cameraID, nil)
 	rec := httptest.NewRecorder()
@@ -833,7 +839,7 @@ func TestImageRoute_WrongETag(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: app}
 
-	cameraID := testStore.Canyon("LCC").Cameras[0].ID
+	cameraID := testStore.MustCanyon("LCC").Cameras[0].ID
 
 	// Request with wrong ETag should return full content
 	req := httptest.NewRequest("GET", "/image/"+cameraID, nil)
@@ -1104,7 +1110,7 @@ func TestCameraRoute(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	camera := testStore.Canyon("LCC").Cameras[0]
+	camera := testStore.MustCanyon("LCC").Cameras[0]
 	cameraID := camera.ID
 	// Use slug instead of ID since camera has Alt field (will redirect otherwise)
 	cameraSlug := slugify(camera.Alt)

@@ -75,6 +75,26 @@ var (
 		},
 	)
 
+	// StoreReadyDeadlineTotal counts gate opens caused by the startup deadline
+	// rather than a completed fetch cycle. Paired with ImagesReady it is exact:
+	// StoreReadyDeadlineTotal > 0 and ImagesReady == 0 means the first cycle
+	// never landed and readers are being answered 503 instead of parked.
+	StoreReadyDeadlineTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "lcc_store_ready_deadline_total",
+			Help: "Times the ready gate opened on the startup deadline instead of a completed fetch cycle",
+		},
+	)
+
+	// StoreReadyWaitSeconds measures how long a reader waited on the ready gate
+	StoreReadyWaitSeconds = promauto.NewHistogram(
+		prometheus.HistogramOpts{
+			Name:    "lcc_store_ready_wait_seconds",
+			Help:    "Time a reader spent waiting on the store ready gate",
+			Buckets: []float64{0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30},
+		},
+	)
+
 	// HTTPRequestDuration measures HTTP request latency by path
 	HTTPRequestDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -169,6 +189,17 @@ var (
 		[]string{"camera", "canyon"},
 	)
 
+	// CameraFetchPanicsTotal counts panics recovered inside a camera fetch.
+	// Without the recover these killed the process; the counter is the only
+	// reason an operator learns the fetch loop is losing a camera.
+	CameraFetchPanicsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "lcc_camera_fetch_panics_total",
+			Help: "Total number of panics recovered while fetching a camera",
+		},
+		[]string{"camera", "canyon"},
+	)
+
 	// CameraImageSizeBytes tracks image size per camera
 	CameraImageSizeBytes = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -238,16 +269,6 @@ var (
 	)
 
 	// === Performance Metrics ===
-
-	// ImageStalenessSeconds tracks how old served images are
-	ImageStalenessSeconds = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "lcc_image_staleness_seconds",
-			Help:    "Age of served images in seconds",
-			Buckets: []float64{1, 3, 5, 10, 30, 60, 120, 300, 600}, // 1s to 10min
-		},
-		[]string{"canyon"},
-	)
 
 	// BandwidthBytesTotal tracks total bandwidth served
 	BandwidthBytesTotal = promauto.NewCounterVec(

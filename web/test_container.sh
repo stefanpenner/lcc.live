@@ -98,13 +98,25 @@ run_test() {
 }
 
 FAILED=0
-# The healthcheck does comprehensive internal validation:
-# - Store is ready (images loaded)
-# - Cameras are configured
-# - LCC and BCC routes can render HTML
-# So we just need to verify healthcheck returns 200 OK
+# /healthcheck is liveness only: the cameras are configured and a canyon page
+# renders. It must stay 200 even when every camera origin is unreachable,
+# because it drives Fly proxy routing on a single machine.
 run_test "Healthcheck returns OK" "curl -s http://localhost:$PORT/healthcheck" "OK" || FAILED=1
 run_test "Healthcheck status 200" "curl -sw '%{http_code}' -o /dev/null http://localhost:$PORT/healthcheck" "200" || FAILED=1
+
+# Pages must answer whether or not the images landed.
+run_test "LCC page status 200" "curl -sw '%{http_code}' -o /dev/null http://localhost:$PORT/" "200" || FAILED=1
+
+# /_/ready is the deep check: first fetch cycle done, at least one live image,
+# all six canyon pages render. 503 here means the cameras are down, which is an
+# alert for a human and not a failed container, so report it without failing.
+READY_CODE=$(curl -sw '%{http_code}' -o /dev/null "http://localhost:$PORT/_/ready")
+if [ "$READY_CODE" = "200" ]; then
+    log_info "Readiness: 200 $(curl -s "http://localhost:$PORT/_/ready")"
+else
+    log_warn "Readiness: $READY_CODE $(curl -s "http://localhost:$PORT/_/ready")"
+    log_warn "The container serves pages. The camera origins are not answering."
+fi
 
 # Security check (warning only)
 USER_ID=$(docker exec "$CONTAINER_ID" id -u 2>/dev/null || echo "0")

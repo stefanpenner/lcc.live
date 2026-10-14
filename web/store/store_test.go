@@ -31,12 +31,12 @@ func TestStore_Canyon(t *testing.T) {
 
 	store := NewStore(canyons)
 
-	lcc := store.Canyon("LCC")
+	lcc := store.MustCanyon("LCC")
 	assert.Equal(t, "LCC", lcc.Name)
 	assert.Len(t, lcc.Cameras, 1)
 	assert.NotEmpty(t, lcc.Cameras[0].ID)
 
-	bcc := store.Canyon("BCC")
+	bcc := store.MustCanyon("BCC")
 	assert.Equal(t, "BCC", bcc.Name)
 	assert.Len(t, bcc.Cameras, 1)
 	assert.NotEmpty(t, bcc.Cameras[0].ID)
@@ -488,7 +488,7 @@ func TestStore_WeatherStationReturnsCopy(t *testing.T) {
 	require.NotNil(t, got2)
 	assert.Equal(t, "Station A", got2.StationName, "store must not expose mutable alias")
 
-	byCanyon := store.GetWeatherStationsForCanyon(store.Canyon("LCC"))
+	byCanyon := store.GetWeatherStationsForCanyon(store.MustCanyon("LCC"))
 	require.Len(t, byCanyon, 1)
 	for _, st := range byCanyon {
 		st.StationName = "MUTATED2"
