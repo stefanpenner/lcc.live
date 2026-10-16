@@ -1635,10 +1635,15 @@ class UDOTPoller {
 
     if (st.roadStatus) {
       road.hidden = false;
-      road.textContent = `Alta road: ${st.roadStatus}`;
+      // Alta's summer-road alert covers the Albion Basin road above Alta, not
+      // SR-210. "Alta road" read as "the canyon is closed" every fall.
+      road.textContent = `Alta summer rd: ${st.roadStatus}`;
       road.setAttribute('data-status', st.roadStatus);
       const msg = st.roadMessage ? `. ${st.roadMessage}` : '';
-      road.setAttribute('aria-label', `Alta road: ${st.roadStatus}${msg}`);
+      road.setAttribute(
+        'aria-label',
+        `Alta summer road to Albion Basin: ${st.roadStatus}${msg}`,
+      );
       road.className = this.altaParkingWarn(st.roadStatus)
         ? 'status-chip alta-chip alta-road-chip road-chip-warn'
         : 'status-chip alta-chip alta-road-chip';

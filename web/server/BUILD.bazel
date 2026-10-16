@@ -41,6 +41,7 @@ go_library(
 go_test(
     name = "server_test",
     srcs = [
+        "alta_chip_test.go",
         "cache_helpers_test.go",
         "compress_test.go",
         "metrics_middleware_test.go",
@@ -48,6 +49,10 @@ go_test(
         "server_test.go",
         "version_route_test.go",
         "warmup_test.go",
+    ],
+    data = [
+        "//web/static:script.mjs",
+        "//web/templates:template_files",
     ],
     embed = [":server"],
     deps = [
