@@ -9,6 +9,7 @@ go_library(
         "dev_log.go",
         "error_logger.go",
         "healthcheck_router.go",
+        "http_status.go",
         "image_route.go",
         "json_helpers.go",
         "metrics_middleware.go",
@@ -40,6 +41,9 @@ go_library(
 go_test(
     name = "server_test",
     srcs = [
+        "cache_helpers_test.go",
+        "compress_test.go",
+        "metrics_middleware_test.go",
         "server_fuzz_test.go",
         "server_test.go",
         "version_route_test.go",
@@ -49,6 +53,8 @@ go_test(
     deps = [
         "//web/store",
         "@com_github_labstack_echo_v4//:echo",
+        "@com_github_labstack_echo_v4//middleware",
+        "@com_github_prometheus_client_golang//prometheus",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

@@ -316,7 +316,8 @@ func Start(cfg ServerConfig) (*echo.Echo, error) {
 	e.Use(MetricsMiddleware())
 	e.Use(countRequests)
 	e.Use(middleware.GzipWithConfig(middleware.GzipConfig{
-		Level: 5,
+		Level:   5,
+		Skipper: skipGzipForImages,
 	}))
 	e.GET("/s/*", staticHandler(cfg.StaticFS, cfg.DevMode))
 	e.Use(requestLog)
@@ -333,6 +334,19 @@ func Start(cfg ServerConfig) (*echo.Echo, error) {
 	mountPush(e, cfg.Push, cfg.DevMode)
 	mountInternal(e, cfg.Store)
 	return e, nil
+}
+
+// imageRoutePattern is the route that serves camera JPEGs.
+const imageRoutePattern = "/image/:id"
+
+// skipGzipForImages leaves JPEGs alone. They are already compressed, so gzip
+// saves about 3% for full CPU cost on a single small machine. It also drops the
+// Content-Length header that the image route sets, which forces chunked replies.
+//
+// Echo routes before it runs e.Use middleware, so c.Path() holds the route
+// pattern here, not the expanded URL. The response Content-Type is not known yet.
+func skipGzipForImages(c echo.Context) bool {
+	return c.Path() == imageRoutePattern
 }
 
 func warnErrorLogger() {
@@ -400,7 +414,7 @@ func countRequests(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		start := time.Now()
 		err := next(c)
-		status := c.Response().Status
+		status := responseStatus(c, err)
 		if ErrorCounter != nil && status >= 400 {
 			atomic.AddInt64(ErrorCounter, 1)
 			LogError(
@@ -596,8 +610,8 @@ func mountPublic(e *echo.Echo, live *store.Store) {
 	// Only these two need image bytes, so only these two sit behind the
 	// warmup gate. See warmup() for why the canyon pages above do not.
 	gate := warmup(live)
-	e.GET("/image/:id", ImageRoute(live), gate)
-	e.HEAD("/image/:id", ImageRoute(live), gate)
+	e.GET(imageRoutePattern, ImageRoute(live), gate)
+	e.HEAD(imageRoutePattern, ImageRoute(live), gate)
 
 	e.GET("/camera/*", CameraRoute(live), gate)
 	e.HEAD("/camera/*", CameraRoute(live), gate)

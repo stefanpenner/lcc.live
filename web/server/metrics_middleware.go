@@ -25,17 +25,16 @@ func MetricsMiddleware() echo.MiddlewareFunc {
 			// Record duration and counts
 			elapsed := time.Since(start)
 			duration := elapsed.Seconds()
-			status := c.Response().Status
+			status := responseStatus(c, err)
 			method := c.Request().Method
 			path := c.Path()
 
 			// Store latency in context for logger to use
 			c.Set("request_latency", elapsed)
 
-			// Normalize paths to avoid high cardinality
-			// Replace :id params with the placeholder
+			// Unmatched requests share one label: a raw path would mint a new series per scanner URL.
 			if path == "" {
-				path = c.Request().URL.Path
+				path = "<other>"
 			}
 
 			statusStr := strconv.Itoa(status)

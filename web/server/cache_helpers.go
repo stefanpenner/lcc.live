@@ -2,6 +2,8 @@ package server
 
 import (
 	"errors"
+	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -41,7 +43,10 @@ func SetCacheHeaders(c echo.Context, config CacheConfig) (string, bool, error) {
 	h := c.Response().Header()
 	h.Set("Cache-Control", "public, max-age=30, stale-while-revalidate=120, must-revalidate")
 	h.Set("ETag", etag)
-	h.Set("Vary", "Accept")
+	// Add, never Set: the gzip middleware already put Accept-Encoding in Vary,
+	// and Set erased it, so Cloudflare served one encoding to every client.
+	// Body format comes from the .json suffix, so Vary: Accept is not needed.
+	addVary(h, "Accept-Encoding")
 
 	if match := c.Request().Header.Get("If-None-Match"); match != "" && match == etag {
 		return etag, true, nil
@@ -65,9 +70,29 @@ func compositeETag(ready string, values []any, format string) string {
 	return `"` + strings.Join(parts, "-") + `"`
 }
 
+// addVary appends token to Vary unless a Vary line already lists it.
+func addVary(h http.Header, token string) {
+	for _, line := range h.Values("Vary") {
+		for _, t := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(t), token) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", token)
+}
+
 func hashPart(v any) string {
 	if v == nil {
 		return ""
+	}
+	// A nil pointer in an interface is not == nil. Without this check it hashes
+	// as JSON null, so canyons without Alta status get a constant ETag segment.
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice:
+		if rv.IsNil() {
+			return ""
+		}
 	}
 	hash, err := StableJSONHash(v)
 	if err != nil {
