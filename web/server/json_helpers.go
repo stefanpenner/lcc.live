@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/stefanpenner/lcc-live/web/store"
@@ -50,15 +51,94 @@ func SortEvents(events []store.Event) []store.Event {
 	return sorted
 }
 
-// FilterRoadConditions filters out unwanted road conditions
+type roadDedupeKey struct {
+	base        string
+	road        string
+	weather     string
+	restriction string
+}
+
+type mergedRoadCondition struct {
+	cond      store.RoadCondition
+	base      string
+	firstDir  string
+	multiDirs bool
+}
+
+// stripDirectionSuffix splits a trailing UDOT direction tag ("(EB)", "(WB)",
+// "(NB)", "(SB)") from a roadway name.
+func stripDirectionSuffix(name string) (base, dir string) {
+	trimmed := strings.TrimSpace(name)
+	for _, suffix := range []string{"(EB)", "(WB)", "(NB)", "(SB)"} {
+		if len(trimmed) > len(suffix) && strings.EqualFold(trimmed[len(trimmed)-len(suffix):], suffix) {
+			prefix := trimmed[:len(trimmed)-len(suffix)]
+			if strings.HasSuffix(prefix, " ") {
+				return strings.TrimSpace(prefix), strings.ToUpper(suffix)
+			}
+		}
+	}
+	return trimmed, ""
+}
+
+func normalizeRestriction(r string) string {
+	if !hasActiveRestriction(r) {
+		return ""
+	}
+	return strings.TrimSpace(strings.ToLower(r))
+}
+
+// FilterRoadConditions filters out unwanted road conditions and collapses
+// duplicate directional entries (e.g. EB/WB or NB/SB) that report identical
+// road, weather, and restriction values for the same segment.
 func FilterRoadConditions(conditions []store.RoadCondition) []store.RoadCondition {
-	filtered := make([]store.RoadCondition, 0, len(conditions))
+	groups := make([]mergedRoadCondition, 0, len(conditions))
+	index := make(map[roadDedupeKey]int, len(conditions))
+
 	for _, cond := range conditions {
+		base, dir := stripDirectionSuffix(cond.RoadwayName)
 		// Filter out "SR-210 Mouth of Little Cottonwood to SR-190"
-		if cond.RoadwayName == "SR-210 Mouth of Little Cottonwood to SR-190" {
+		if base == "SR-210 Mouth of Little Cottonwood to SR-190" {
 			continue
 		}
-		filtered = append(filtered, cond)
+
+		key := roadDedupeKey{
+			base:        strings.ToLower(base),
+			road:        strings.TrimSpace(strings.ToLower(cond.RoadCondition)),
+			weather:     strings.TrimSpace(strings.ToLower(cond.WeatherCondition)),
+			restriction: normalizeRestriction(cond.Restriction),
+		}
+
+		if idx, exists := index[key]; exists {
+			g := &groups[idx]
+			if dir != g.firstDir {
+				g.multiDirs = true
+			}
+			latest := g.cond.LastUpdated
+			if cond.LastUpdated > latest {
+				latest = cond.LastUpdated
+			}
+			if cond.Id < g.cond.Id {
+				g.cond = cond
+			}
+			g.cond.LastUpdated = latest
+			continue
+		}
+
+		index[key] = len(groups)
+		groups = append(groups, mergedRoadCondition{
+			cond:     cond,
+			base:     base,
+			firstDir: dir,
+		})
+	}
+
+	filtered := make([]store.RoadCondition, len(groups))
+	for i, g := range groups {
+		cond := g.cond
+		if g.multiDirs && g.base != "" {
+			cond.RoadwayName = g.base
+		}
+		filtered[i] = cond
 	}
 	return filtered
 }

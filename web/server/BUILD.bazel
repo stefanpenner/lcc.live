@@ -45,6 +45,7 @@ go_test(
         "cache_helpers_test.go",
         "compress_test.go",
         "metrics_middleware_test.go",
+        "road_conditions_test.go",
         "server_fuzz_test.go",
         "server_test.go",
         "version_route_test.go",
