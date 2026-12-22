@@ -43,6 +43,7 @@ go_test(
     srcs = [
         "alta_chip_test.go",
         "cache_helpers_test.go",
+        "canyon_perf_test.go",
         "compress_test.go",
         "events_precip_test.go",
         "metrics_middleware_test.go",

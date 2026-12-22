@@ -106,6 +106,13 @@
   </head>
   
   <body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></symbol>
+      <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"/></symbol>
+      <symbol id="i-snow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/></symbol>
+      <symbol id="i-rain" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></symbol>
+      <symbol id="i-mixed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="2" x2="6" y2="12"/><line x1="1" y1="7" x2="11" y2="7"/><line x1="3" y1="4" x2="9" y2="10"/><line x1="9" y1="4" x2="3" y2="10"/><path d="M17 11l4 4a5.5 5.5 0 1 1-8 0z" fill="currentColor" stroke="none"/></symbol>
+    </svg>
     <!-- Sticky chrome: canyon toggle + road chips -->
     <header class="top-bar" role="banner">
       <nav class="canyon-nav" role="navigation" aria-label="Canyon selection">
@@ -245,19 +252,14 @@
           </iframe>
           {{- else -}}
           <!-- Standard image camera with link to camera detail page -->
+          {{- $meta := index $.ImageMeta $c.ID -}}
           <a href="/camera/{{if $c.Alt}}{{slugify $c.Alt}}{{else}}{{$c.ID}}{{end}}" aria-label="View {{$c.Alt}} full page">
-          {{- if le $index 1 -}}
-          <img 
-            src="/image/{{$c.ID}}" 
+          <img
+            src="/image/{{$c.ID}}"
             alt="{{$c.Alt}}"
-            loading="eager"
-            class="in-viewport">
-          {{- else -}}
-          <img 
-            src="/image/{{$c.ID}}" 
-            alt="{{$c.Alt}}" 
-            loading="lazy">
-          {{- end -}}
+            {{- if le $index 1 }} loading="eager" class="in-viewport"{{else}} loading="lazy"{{end}}
+            {{- if $meta.LastModified }} data-last-modified="{{$meta.LastModified}}"{{end}}
+            {{- if $meta.ETag }} data-etag="{{$meta.ETag}}"{{end}}>
           </a>
           {{- end -}}
           
@@ -275,7 +277,7 @@
             <span class="camera-weather-chip">{{$station.SurfaceStatus}}</span>
             {{- end -}}
             {{- if hasPrecipitation $station.Precipitation -}}
-            <span class="camera-weather-chip">{{precipIcon $station.AirTemperature}}</span>
+            <span class="camera-weather-chip">{{precipIconUse $station.AirTemperature}}</span>
             {{- end -}}
             {{- end -}}
             <div class="camera-actions">
@@ -283,21 +285,23 @@
                       data-camera-id="{{$c.ID}}"
                       aria-label="View {{$c.Alt}} fullscreen"
                       title="View fullscreen">
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-                </svg>
+                <svg width="14" height="14" aria-hidden="true"><use href="#i-expand"/></svg>
               </button>
               <a class="share-button"
                  href="/camera/{{if $c.Alt}}{{slugify $c.Alt}}{{else}}{{$c.ID}}{{end}}"
                  data-camera-name="{{$c.Alt}}"
                  aria-label="Share {{$c.Alt}}"
                  title="Share this camera">
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                </svg>
+                <svg width="14" height="14" aria-hidden="true"><use href="#i-share"/></svg>
               </a>
             </div>
           </div>
+          {{- if ne $c.Kind "iframe" -}}
+          {{- $meta := index $.ImageMeta $c.ID -}}
+          {{- if $meta.Age -}}
+          <span class="image-age">{{$meta.Age}}</span>
+          {{- end -}}
+          {{- end -}}
         </camera-feed>
         {{- end -}}
         {{- end -}}

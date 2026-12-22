@@ -1,13 +1,21 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stefanpenner/lcc-live/web/metrics"
 	"github.com/stefanpenner/lcc-live/web/store"
 )
+
+type CameraImageMeta struct {
+	ETag         string
+	LastModified string
+	Age          string
+}
 
 type CanyonPageData struct {
 	*store.Canyon
@@ -17,6 +25,7 @@ type CanyonPageData struct {
 	RoadConditions  []store.RoadCondition
 	Events          []store.Event
 	WeatherStations map[string]*store.WeatherStation
+	ImageMeta       map[string]CameraImageMeta
 	AvalancheDanger *store.AvalancheDanger
 	AltaStatus      *store.AltaStatus
 	Dev             bool
@@ -68,6 +77,19 @@ func loadCanyonPage(s *store.Store, canyonID string) (CanyonPageData, bool) {
 	roadConditions := SortRoadConditions(FilterRoadConditions(s.GetRoadConditions(canyonID)))
 	events := SortEvents(FilterEvents(s.GetEvents(canyonID)))
 	weatherStations := s.GetWeatherStationsForCanyon(canyon)
+	imageMeta := make(map[string]CameraImageMeta, len(canyon.Cameras))
+	for _, cam := range canyon.Cameras {
+		if cam.Kind == "iframe" || cam.Kind == "roadstatus" {
+			continue
+		}
+		if snap, exists := s.Get(cam.ID); exists && !snap.FetchedAt.IsZero() && snap.HTTPHeaders.Status == http.StatusOK {
+			imageMeta[cam.ID] = CameraImageMeta{
+				ETag:         snap.Image.ETag,
+				LastModified: snap.FetchedAt.UTC().Format(time.RFC1123),
+				Age:          formatImageAge(snap.FetchedAt),
+			}
+		}
+	}
 	avalancheDanger := s.GetAvalancheDanger()
 	var altaStatus *store.AltaStatus
 	if canyonID == "LCC" {
@@ -82,10 +104,25 @@ func loadCanyonPage(s *store.Store, canyonID string) (CanyonPageData, bool) {
 		RoadConditions:  roadConditions,
 		Events:          events,
 		WeatherStations: weatherStations,
+		ImageMeta:       imageMeta,
 		AvalancheDanger: avalancheDanger,
 		AltaStatus:      altaStatus,
 		AlertCanyon:     canyonID,
 	}, true
+}
+
+func formatImageAge(t time.Time) string {
+	diff := int64(time.Since(t).Seconds())
+	if diff < 60 {
+		return "<1m"
+	}
+	if diff < 3600 {
+		return fmt.Sprintf("%dm", diff/60)
+	}
+	if diff < 86400 {
+		return fmt.Sprintf("%dh", diff/3600)
+	}
+	return fmt.Sprintf("%dd", diff/86400)
 }
 
 func cacheCanyon(c echo.Context, page CanyonPageData) (bool, error) {

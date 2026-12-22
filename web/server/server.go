@@ -110,21 +110,36 @@ const (
 	svgMixed = `<svg class="precip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="2" x2="6" y2="12"/><line x1="1" y1="7" x2="11" y2="7"/><line x1="3" y1="4" x2="9" y2="10"/><line x1="9" y1="4" x2="3" y2="10"/><path d="M17 11l4 4a5.5 5.5 0 1 1-8 0z" fill="currentColor" stroke="none"/></svg>`
 )
 
-func precipIcon(airTemp *string) template.HTML {
+func precipIconID(airTemp *string) string {
 	if airTemp == nil {
-		return template.HTML(svgRain)
+		return "i-rain"
 	}
 	temp, err := strconv.ParseFloat(*airTemp, 64)
 	if err != nil {
-		return template.HTML(svgRain)
+		return "i-rain"
 	}
 	if temp < 35 {
-		return template.HTML(svgSnow)
+		return "i-snow"
 	}
 	if temp <= 40 {
-		return template.HTML(svgMixed)
+		return "i-mixed"
 	}
-	return template.HTML(svgRain)
+	return "i-rain"
+}
+
+func precipIconUse(airTemp *string) template.HTML {
+	return template.HTML(`<svg class="precip-icon" width="14" height="14" aria-hidden="true"><use href="#` + precipIconID(airTemp) + `"/></svg>`)
+}
+
+func precipIcon(airTemp *string) template.HTML {
+	switch precipIconID(airTemp) {
+	case "i-snow":
+		return template.HTML(svgSnow)
+	case "i-mixed":
+		return template.HTML(svgMixed)
+	default:
+		return template.HTML(svgRain)
+	}
 }
 
 func hasPrecipitation(precip *string) bool {
@@ -283,6 +298,7 @@ var templateFuncs = template.FuncMap{
 	"isStale":              isStale,
 	"roundTemp":            roundTemp,
 	"precipIcon":           precipIcon,
+	"precipIconUse":        precipIconUse,
 	"hasPrecipitation":     hasPrecipitation,
 	"version":              GetVersionString,
 	"hasActiveRestriction": hasActiveRestriction,

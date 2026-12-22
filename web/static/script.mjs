@@ -61,6 +61,7 @@ class ImageReloader {
     this.reloadCooldown = 5000; // Minimum 5 seconds between reloads
     this.isScrolling = false;
     this.scrollTimeout = null;
+    this.reloadTimer = null;
   }
 
   async reloadImage(img) {
@@ -68,7 +69,7 @@ class ImageReloader {
       const src = img.dataset.src || img.src;
       img.dataset.src = src;
 
-      if (!img.classList.contains('in-viewport')) {
+      if (document.hidden || !img.classList.contains('in-viewport')) {
         return;
       }
 
@@ -90,45 +91,41 @@ class ImageReloader {
 
       const controller = new AbortController();
       this.abortControllers.set(img, controller);
-      
+
       // Update last reload time
       this.lastReloadTime.set(img, now);
 
-      // HEAD request to check ETag without downloading image
-      const headResponse = await fetch(src, {
-        method: 'HEAD',
+      // Single conditional GET: 304 (0 bytes) when unchanged, fresh 200 bytes when changed.
+      const headers = {};
+      if (img.dataset.etag) {
+        headers['If-None-Match'] = img.dataset.etag;
+      }
+
+      const response = await fetch(src, {
         cache: 'no-cache',
         credentials: 'same-origin',
+        headers,
         signal: controller.signal
       });
 
-      if (headResponse.status !== 200) return;
-
-      const etag = headResponse.headers.get('etag');
-      const lastModified = headResponse.headers.get('last-modified');
-
-      // Update image age overlay whenever we get a Last-Modified header
+      const lastModified = response.headers.get('last-modified');
       if (lastModified) {
         img.dataset.lastModified = lastModified;
         this.updateImageAge(img);
       }
 
-      // If this is the first check and image is already loaded, just store the ETag
-      if (!img.dataset.etag && img.complete && img.naturalWidth > 0) {
+      if (response.status === 304) return;
+      if (!response.ok) return;
+
+      const etag = response.headers.get('etag');
+      if (etag) {
+        if (!img.dataset.etag && img.complete && img.naturalWidth > 0) {
+          img.dataset.etag = etag;
+          return;
+        }
+        if (img.dataset.etag === etag) return;
         img.dataset.etag = etag;
-        return; // Don't swap, image is already displaying correctly
       }
-
-      if (img.dataset.etag === etag) return; // No change
-
-      img.dataset.etag = etag;
-
-      // Fetch the new image
-      const response = await fetch(src, {
-        cache: 'force-cache',
-        credentials: 'same-origin',
-        signal: controller.signal
-      });
 
       const blob = await response.blob();
       const newUrl = URL.createObjectURL(blob);
@@ -228,21 +225,38 @@ class ImageReloader {
     this.setupViewportTracking();
     this.setupScrollTracking();
     
-    // Automatic polling with scroll protection
-    const reload = async () => {
-      await this.reloadAll();
-      setTimeout(reload, this.getAdaptiveInterval());
+    // Automatic polling with scroll protection; pauses while tab is hidden
+    const schedule = () => {
+      if (this.reloadTimer) clearTimeout(this.reloadTimer);
+      if (document.hidden) {
+        this.reloadTimer = null;
+        return;
+      }
+      this.reloadTimer = setTimeout(async () => {
+        if (!document.hidden) {
+          await this.reloadAll();
+        }
+        schedule();
+      }, this.getAdaptiveInterval());
     };
-    
-    reload();
 
-    // Keep image age badges fresh
-    this.imageAgeTimer = setInterval(() => this.updateAllImageAges(), 60000);
+    schedule();
 
-    // Reload on visibility change
+    // Keep image age badges fresh while visible
+    this.imageAgeTimer = setInterval(() => {
+      if (!document.hidden) this.updateAllImageAges();
+    }, 60000);
+
+    // Pause in background tabs; refresh immediately when returning
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        this.reloadAll();
+      if (document.hidden) {
+        if (this.reloadTimer) {
+          clearTimeout(this.reloadTimer);
+          this.reloadTimer = null;
+        }
+      } else {
+        this.updateAllImageAges();
+        this.reloadAll().finally(schedule);
       }
     });
 
@@ -319,6 +333,7 @@ class ImageReloader {
 
   cleanup() {
     this.observer?.disconnect();
+    if (this.reloadTimer) clearTimeout(this.reloadTimer);
     if (this.imageAgeTimer) clearInterval(this.imageAgeTimer);
 
     // Revoke all blob URLs
@@ -1248,16 +1263,45 @@ class UDOTPoller {
     this.timeAgoTimer = null; // Timer for continuous time-ago updates
     this.retryDelay = 60000; // Start with 60s retry delay
     this.maxRetryDelay = 300000; // Max 5 minutes
+    this.lastPollAt = Date.now(); // SSR already painted fresh UDOT data
+    this.onVisibilityChange = null;
+  }
+
+  schedule(delay) {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (document.hidden) return;
+    this.pollTimer = setTimeout(() => this.poll(), delay);
   }
 
   start() {
-    // Start polling
-    this.poll();
-    // Start continuous time-ago updates every minute
+    // SSR already rendered fresh road/weather/event data; wait one interval
+    // before the first background poll and pause while the tab is hidden.
+    this.schedule(this.interval);
     this.startTimeAgoUpdates();
+
+    this.onVisibilityChange = () => {
+      if (document.hidden) {
+        if (this.pollTimer) {
+          clearTimeout(this.pollTimer);
+          this.pollTimer = null;
+        }
+        return;
+      }
+      const elapsed = Date.now() - this.lastPollAt;
+      if (elapsed >= this.interval) {
+        this.poll();
+      } else {
+        this.schedule(this.interval - elapsed);
+      }
+    };
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   async poll() {
+    if (document.hidden) return;
     try {
       const response = await fetch(`/api/canyon/${this.canyonName}/udot`);
       if (!response.ok) {
@@ -1265,9 +1309,10 @@ class UDOTPoller {
       }
 
       const data = await response.json();
-      
+
       // Reset retry delay on success
       this.retryDelay = 60000;
+      this.lastPollAt = Date.now();
 
       // Update road conditions (always call to handle empty arrays)
       if (data.roadConditions && Array.isArray(data.roadConditions)) {
@@ -1287,13 +1332,13 @@ class UDOTPoller {
       this.updateAltaStatus(data.altaStatus || null);
 
       // Schedule next poll
-      this.pollTimer = setTimeout(() => this.poll(), this.interval);
+      this.schedule(this.interval);
     } catch (error) {
       console.warn('UDOT poll failed:', error);
       // Exponential backoff on errors
       const delay = Math.min(this.retryDelay, this.maxRetryDelay);
       this.retryDelay = Math.min(this.retryDelay * 1.5, this.maxRetryDelay);
-      this.pollTimer = setTimeout(() => this.poll(), delay);
+      this.schedule(delay);
     }
   }
 
@@ -1757,16 +1802,15 @@ class UDOTPoller {
   }
 
   precipIcon(airTemp) {
-    const svgSnow = '<svg class="precip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/></svg>';
-    const svgRain = '<svg class="precip-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
-    const svgMixed = '<svg class="precip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="2" x2="6" y2="12"/><line x1="1" y1="7" x2="11" y2="7"/><line x1="3" y1="4" x2="9" y2="10"/><line x1="9" y1="4" x2="3" y2="10"/><path d="M17 11l4 4a5.5 5.5 0 1 1-8 0z" fill="currentColor" stroke="none"/></svg>';
-
-    if (!airTemp) return svgRain;
-    const temp = parseFloat(airTemp);
-    if (isNaN(temp)) return svgRain;
-    if (temp < 35) return svgSnow;
-    if (temp <= 40) return svgMixed;
-    return svgRain;
+    let id = 'i-rain';
+    if (airTemp) {
+      const temp = parseFloat(airTemp);
+      if (!isNaN(temp)) {
+        if (temp < 35) id = 'i-snow';
+        else if (temp <= 40) id = 'i-mixed';
+      }
+    }
+    return `<svg class="precip-icon" width="14" height="14" aria-hidden="true"><use href="#${id}"/></svg>`;
   }
 
   escapeHtml(text) {
@@ -1813,9 +1857,11 @@ class UDOTPoller {
       });
     };
 
-    // Update immediately, then every minute
+    // Update immediately, then every minute while visible
     updateAllTimeAgo();
-    this.timeAgoTimer = setInterval(updateAllTimeAgo, 60000);
+    this.timeAgoTimer = setInterval(() => {
+      if (!document.hidden) updateAllTimeAgo();
+    }, 60000);
   }
 
   stop() {
@@ -1826,6 +1872,10 @@ class UDOTPoller {
     if (this.timeAgoTimer) {
       clearInterval(this.timeAgoTimer);
       this.timeAgoTimer = null;
+    }
+    if (this.onVisibilityChange) {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this.onVisibilityChange = null;
     }
   }
 }
