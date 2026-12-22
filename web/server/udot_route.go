@@ -40,7 +40,7 @@ func UDOTRoute(s *store.Store) func(c echo.Context) error {
 
 func loadUDOT(s *store.Store, canyonID string) UDOTData {
 	roads := SortRoadConditions(FilterRoadConditions(s.GetRoadConditions(canyonID)))
-	events := SortEvents(s.GetEvents(canyonID))
+	events := SortEvents(FilterEvents(s.GetEvents(canyonID)))
 	canyon, ok := s.Canyon(canyonID)
 	if !ok {
 		return UDOTData{}

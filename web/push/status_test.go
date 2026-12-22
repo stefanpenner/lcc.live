@@ -29,6 +29,16 @@ func TestClosed(t *testing.T) {
 	assert.True(t, shut)
 	assert.Equal(t, "LCC closed for avalanche", label)
 
+	// UDOT often sets Event.Name to the bare highway name; push alerts should use Description instead.
+	shut, label = Closed(open, []store.Event{{
+		IsFullClosure: true,
+		RoadwayName:   "SR 143",
+		Name:          "SR 143",
+		Description:   "Weather, EB SR-143 at MP 17 (Brian Head). Closed.",
+	}})
+	assert.True(t, shut)
+	assert.Equal(t, "Weather, EB SR-143 at MP 17 (Brian Head). Closed.", label)
+
 	shut, _ = Closed(open, []store.Event{{IsFullClosure: false, Description: "flagging Tuesday"}})
 	assert.False(t, shut)
 }

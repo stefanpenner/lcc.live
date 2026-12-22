@@ -180,7 +180,7 @@ struct GalleryFullScreenView: View {
             if let dewpoint = ws.DewpointTemp {
                 weatherChip("thermometer.snowflake", "\(dewpoint)\u{00B0}F")
             }
-            if let precip = ws.Precipitation, !precip.isEmpty {
+            if ws.hasPrecipitation, let precip = ws.Precipitation {
                 weatherChip("drop.fill", precip)
             }
         }
@@ -234,7 +234,7 @@ struct GalleryFullScreenView: View {
             if let dewpoint = ws.DewpointTemp {
                 weatherDetail("thermometer.snowflake", "Dew \(dewpoint)\u{00B0}F")
             }
-            if let precip = ws.Precipitation, !precip.isEmpty {
+            if ws.hasPrecipitation, let precip = ws.Precipitation {
                 weatherDetail("drop.fill", precip)
             }
         }

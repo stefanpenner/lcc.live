@@ -66,7 +66,7 @@ func loadCanyonPage(s *store.Store, canyonID string) (CanyonPageData, bool) {
 		return CanyonPageData{}, false
 	}
 	roadConditions := SortRoadConditions(FilterRoadConditions(s.GetRoadConditions(canyonID)))
-	events := SortEvents(s.GetEvents(canyonID))
+	events := SortEvents(FilterEvents(s.GetEvents(canyonID)))
 	weatherStations := s.GetWeatherStationsForCanyon(canyon)
 	avalancheDanger := s.GetAvalancheDanger()
 	var altaStatus *store.AltaStatus

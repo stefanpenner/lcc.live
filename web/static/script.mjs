@@ -1461,10 +1461,49 @@ class UDOTPoller {
     return chips;
   }
 
+  normalizeRouteToken(s) {
+    return String(s || '').toLowerCase().replace(/-/g, ' ').trim().replace(/\s+/g, ' ');
+  }
+
+  isBareRoadwayName(name, roadway) {
+    const n = this.normalizeRouteToken(name);
+    if (!n) return true;
+    const r = this.normalizeRouteToken(roadway);
+    return r !== '' && n === r;
+  }
+
   eventLabel(ev) {
-    const raw = (ev.Name && String(ev.Name).trim()) || (ev.Description && String(ev.Description).trim()) || 'Event';
-    if (raw.length <= 40) return raw;
-    return raw.slice(0, 39) + '…';
+    let label = String(ev.Name || '').trim();
+    if (this.isBareRoadwayName(label, ev.RoadwayName)) {
+      const cat = String(ev.EventCategory || '').trim();
+      const desc = String(ev.Description || '').trim();
+      const descLower = desc.toLowerCase();
+      if (ev.IsFullClosure && cat) {
+        label = `Closed: ${cat}`;
+      } else if (ev.IsFullClosure) {
+        label = 'Road closed';
+      } else if (descLower.includes('traction') && (!cat || cat.toLowerCase() === 'road restrictions')) {
+        label = descLower.includes('semi') ? 'Traction law (semis)' : 'Traction law';
+      } else if (cat) {
+        label = cat;
+      } else if (desc) {
+        label = desc;
+      } else if (!label) {
+        label = 'Event';
+      }
+    }
+    const chars = Array.from(label);
+    if (chars.length <= 40) return label;
+    return chars.slice(0, 39).join('') + '…';
+  }
+
+  eventTooltip(ev) {
+    return (
+      String(ev.Description || '').trim() ||
+      String(ev.Name || '').trim() ||
+      String(ev.EventCategory || '').trim() ||
+      'Event'
+    );
   }
 
   eventIsWarn(ev) {
@@ -1501,7 +1540,7 @@ class UDOTPoller {
     const shown = events.slice(0, maxShow);
     const parts = shown.map((ev) => {
       const label = this.escapeHtml(this.eventLabel(ev));
-      const full = this.escapeHtml((ev.Name && String(ev.Name).trim()) || (ev.Description && String(ev.Description).trim()) || 'Event');
+      const full = this.escapeHtml(this.eventTooltip(ev));
       const warn = this.eventIsWarn(ev) ? ' road-chip-warn' : '';
       const aria = full + (ev.IsFullClosure ? ' (full closure)' : '');
       return `<span class="status-chip event-chip${warn}" role="listitem" data-event-id="${this.escapeHtml(String(ev.ID || ''))}" title="${full}" aria-label="${aria}">${label}</span>`;
@@ -1684,7 +1723,7 @@ class UDOTPoller {
       if (ws.SurfaceStatus) {
         chips.push(`<span class="camera-weather-chip">${this.escapeHtml(ws.SurfaceStatus)}</span>`);
       }
-      if (ws.Precipitation) {
+      if (this.hasPrecipitation(ws.Precipitation)) {
         chips.push(`<span class="camera-weather-chip">${this.precipIcon(ws.AirTemperature)}</span>`);
       }
 
@@ -1698,6 +1737,12 @@ class UDOTPoller {
         }
       }
     }
+  }
+
+  hasPrecipitation(value) {
+    if (value == null) return false;
+    const v = String(value).trim().toLowerCase();
+    return v !== '' && v !== 'no' && v !== 'none' && v !== 'false' && v !== '0' && v !== 'n/a';
   }
 
   roundTemp(value) {

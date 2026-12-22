@@ -50,57 +50,57 @@ type RoadCondition struct {
 // WeatherStation represents weather station data from UDOT API
 type WeatherStation struct {
 	Id               int      `json:"Id"`
-	Latitude         *float64 `json:"Latitude"`
-	Longitude        *float64 `json:"Longitude"`
+	Latitude         *float64 `json:"Latitude,omitempty"`
+	Longitude        *float64 `json:"Longitude,omitempty"`
 	StationName      string   `json:"StationName"`
-	CameraSource     *string  `json:"CameraSource"`
-	CameraSourceId   *string  `json:"CameraSourceId"`
-	AirTemperature   *string  `json:"AirTemperature"`
-	SurfaceTemp      *string  `json:"SurfaceTemp"`
-	SubSurfaceTemp   *string  `json:"SubSurfaceTemp"`
-	SurfaceStatus    *string  `json:"SurfaceStatus"`
-	RelativeHumidity *string  `json:"RelativeHumidity"`
-	DewpointTemp     *string  `json:"DewpointTemp"`
-	Precipitation    *string  `json:"Precipitation"`
-	WindSpeedAvg     *string  `json:"WindSpeedAvg"`
-	WindSpeedGust    *string  `json:"WindSpeedGust"`
-	WindDirection    *string  `json:"WindDirection"`
-	Source           string   `json:"Source"`
+	CameraSource     *string  `json:"CameraSource,omitempty"`
+	CameraSourceId   *string  `json:"CameraSourceId,omitempty"`
+	AirTemperature   *string  `json:"AirTemperature,omitempty"`
+	SurfaceTemp      *string  `json:"SurfaceTemp,omitempty"`
+	SubSurfaceTemp   *string  `json:"SubSurfaceTemp,omitempty"`
+	SurfaceStatus    *string  `json:"SurfaceStatus,omitempty"`
+	RelativeHumidity *string  `json:"RelativeHumidity,omitempty"`
+	DewpointTemp     *string  `json:"DewpointTemp,omitempty"`
+	Precipitation    *string  `json:"Precipitation,omitempty"`
+	WindSpeedAvg     *string  `json:"WindSpeedAvg,omitempty"`
+	WindSpeedGust    *string  `json:"WindSpeedGust,omitempty"`
+	WindDirection    *string  `json:"WindDirection,omitempty"`
+	Source           string   `json:"Source,omitempty"`
 	LastUpdated      int64    `json:"LastUpdated"`
 }
 
 // Event represents traffic event data from UDOT API
 type Event struct {
 	ID                  string   `json:"ID"`
-	SourceId            string   `json:"SourceId"`
-	Organization        string   `json:"Organization"`
+	SourceId            string   `json:"SourceId,omitempty"`
+	Organization        string   `json:"Organization,omitempty"`
 	RoadwayName         string   `json:"RoadwayName"`
-	DirectionOfTravel   string   `json:"DirectionOfTravel"`
+	DirectionOfTravel   string   `json:"DirectionOfTravel,omitempty"`
 	Description         string   `json:"Description"`
-	Reported            int64    `json:"Reported"`
+	Reported            int64    `json:"Reported,omitempty"`
 	LastUpdated         int64    `json:"LastUpdated"`
-	StartDate           int64    `json:"StartDate"`
-	PlannedEndDate      int64    `json:"PlannedEndDate"`
-	LanesAffected       string   `json:"LanesAffected"`
-	Latitude            float64  `json:"Latitude"`
-	Longitude           float64  `json:"Longitude"`
-	LatitudeSecondary   float64  `json:"LatitudeSecondary"`
-	LongitudeSecondary  float64  `json:"LongitudeSecondary"`
-	EventType           string   `json:"EventType"`
-	EventSubType        string   `json:"EventSubType"`
+	StartDate           int64    `json:"StartDate,omitempty"`
+	PlannedEndDate      int64    `json:"PlannedEndDate,omitempty"`
+	LanesAffected       string   `json:"LanesAffected,omitempty"`
+	Latitude            float64  `json:"Latitude,omitempty"`
+	Longitude           float64  `json:"Longitude,omitempty"`
+	LatitudeSecondary   float64  `json:"LatitudeSecondary,omitempty"`
+	LongitudeSecondary  float64  `json:"LongitudeSecondary,omitempty"`
+	EventType           string   `json:"EventType,omitempty"`
+	EventSubType        string   `json:"EventSubType,omitempty"`
 	IsFullClosure       bool     `json:"IsFullClosure"`
-	Severity            string   `json:"Severity"`
-	Comment             string   `json:"Comment"`
-	Restrictions        []string `json:"Restrictions"`
-	DetourInstructions  string   `json:"DetourInstructions"`
-	Recurrence          string   `json:"Recurrence"`
-	RecurrenceSchedules string   `json:"RecurrenceSchedules"`
+	Severity            string   `json:"Severity,omitempty"`
+	Comment             string   `json:"Comment,omitempty"`
+	Restrictions        []string `json:"Restrictions,omitempty"`
+	DetourInstructions  string   `json:"DetourInstructions,omitempty"`
+	Recurrence          string   `json:"Recurrence,omitempty"`
+	RecurrenceSchedules string   `json:"RecurrenceSchedules,omitempty"`
 	Name                string   `json:"Name"`
-	EventCategory       string   `json:"EventCategory"`
-	Location            string   `json:"Location"`
-	County              string   `json:"County"`
-	MPStart             string   `json:"MPStart"`
-	MPEnd               string   `json:"MPEnd"`
+	EventCategory       string   `json:"EventCategory,omitempty"`
+	Location            string   `json:"Location,omitempty"`
+	County              string   `json:"County,omitempty"`
+	MPStart             string   `json:"MPStart,omitempty"`
+	MPEnd               string   `json:"MPEnd,omitempty"`
 }
 
 // UnmarshalJSON implements custom JSON unmarshaling for Event to handle ID as either string or number

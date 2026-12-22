@@ -258,7 +258,7 @@
         {{- if .WeatherStation.SurfaceStatus -}}
         <span class="camera-weather-chip">{{.WeatherStation.SurfaceStatus}}</span>
         {{- end -}}
-        {{- if .WeatherStation.Precipitation -}}
+        {{- if hasPrecipitation .WeatherStation.Precipitation -}}
         <span class="camera-weather-chip">{{precipIcon .WeatherStation.AirTemperature}}</span>
         {{- end -}}
         {{- if .WeatherStation.SurfaceTemp -}}

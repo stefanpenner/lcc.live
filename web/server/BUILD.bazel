@@ -44,6 +44,7 @@ go_test(
         "alta_chip_test.go",
         "cache_helpers_test.go",
         "compress_test.go",
+        "events_precip_test.go",
         "metrics_middleware_test.go",
         "road_conditions_test.go",
         "server_fuzz_test.go",

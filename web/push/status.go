@@ -14,14 +14,16 @@ func Closed(roads []store.RoadCondition, events []store.Event) (bool, string) {
 		if !ev.IsFullClosure {
 			continue
 		}
-		label := ev.Name
-		if label == "" {
-			label = ev.Description
+		label := strings.TrimSpace(ev.Name)
+		if label == "" || sameRouteToken(label, ev.RoadwayName) {
+			if desc := strings.TrimSpace(ev.Description); desc != "" {
+				label = desc
+			}
 		}
 		if label == "" {
-			label = ev.RoadwayName
+			label = strings.TrimSpace(ev.RoadwayName)
 		}
-		return true, strings.TrimSpace(label)
+		return true, label
 	}
 	for _, rd := range roads {
 		text := strings.ToLower(rd.Restriction + " " + rd.RoadCondition)
@@ -50,4 +52,13 @@ func Notice(seen, wasClosed, closed bool) string {
 		return "open"
 	}
 	return ""
+}
+
+func sameRouteToken(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.ReplaceAll(s, "-", " "))
+		return strings.Join(strings.Fields(s), " ")
+	}
+	na, nb := norm(a), norm(b)
+	return na != "" && na == nb
 }

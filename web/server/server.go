@@ -127,27 +127,86 @@ func precipIcon(airTemp *string) template.HTML {
 	return template.HTML(svgRain)
 }
 
+func hasPrecipitation(precip *string) bool {
+	if precip == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(*precip)) {
+	case "", "no", "none", "false", "0", "n/a":
+		return false
+	default:
+		return true
+	}
+}
+
 func hasActiveRestriction(restriction string) bool {
 	r := strings.TrimSpace(strings.ToLower(restriction))
 	return r != "" && r != "none" && r != "no restrictions" && r != "n/a"
 }
 
-// eventLabel prefers Name, falls back to Description; truncates for chip UI.
-func eventLabel(name, description string) string {
-	label := strings.TrimSpace(name)
-	if label == "" {
-		label = strings.TrimSpace(description)
+func normalizeRouteToken(s string) string {
+	s = strings.ToLower(strings.ReplaceAll(s, "-", " "))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isBareRoadwayName(name, roadway string) bool {
+	n := normalizeRouteToken(name)
+	if n == "" {
+		return true
+	}
+	r := normalizeRouteToken(roadway)
+	return r != "" && n == r
+}
+
+// eventLabel builds a concise top-bar chip label. UDOT usually sets Event.Name
+// to the bare highway name (e.g. "SR 210" or "US 189"), which adds no signal
+// on that canyon's page, so we fall back to closure/traction/category labels.
+func eventLabel(ev store.Event) string {
+	label := strings.TrimSpace(ev.Name)
+	if isBareRoadwayName(label, ev.RoadwayName) {
+		cat := strings.TrimSpace(ev.EventCategory)
+		descLower := strings.ToLower(ev.Description)
+		switch {
+		case ev.IsFullClosure && cat != "":
+			label = "Closed: " + cat
+		case ev.IsFullClosure:
+			label = "Road closed"
+		case strings.Contains(descLower, "traction") && (cat == "" || strings.EqualFold(cat, "Road Restrictions")):
+			if strings.Contains(descLower, "semi") {
+				label = "Traction law (semis)"
+			} else {
+				label = "Traction law"
+			}
+		case cat != "":
+			label = cat
+		case strings.TrimSpace(ev.Description) != "":
+			label = strings.TrimSpace(ev.Description)
+		case label == "":
+			label = "Event"
+		}
 	}
 	const max = 40
 	if len(label) <= max {
 		return label
 	}
-	// Prefer rune-safe truncate
 	r := []rune(label)
 	if len(r) <= max {
 		return label
 	}
 	return string(r[:max-1]) + "…"
+}
+
+func eventTooltip(ev store.Event) string {
+	if d := strings.TrimSpace(ev.Description); d != "" {
+		return d
+	}
+	if n := strings.TrimSpace(ev.Name); n != "" {
+		return n
+	}
+	if c := strings.TrimSpace(ev.EventCategory); c != "" {
+		return c
+	}
+	return "Event"
 }
 
 func eventIsWarn(isFullClosure bool, severity string) bool {
@@ -224,9 +283,11 @@ var templateFuncs = template.FuncMap{
 	"isStale":              isStale,
 	"roundTemp":            roundTemp,
 	"precipIcon":           precipIcon,
+	"hasPrecipitation":     hasPrecipitation,
 	"version":              GetVersionString,
 	"hasActiveRestriction": hasActiveRestriction,
 	"eventLabel":           eventLabel,
+	"eventTooltip":         eventTooltip,
 	"eventIsWarn":          eventIsWarn,
 	"uacDangerClass":       uacDangerClass,
 	"uacDangerLabel":       uacDangerLabel,

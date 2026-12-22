@@ -19,6 +19,13 @@ struct WeatherStation: Codable, Hashable {
         guard let str = AirTemperature, let val = Double(str) else { return nil }
         return Int(val.rounded())
     }
+
+    var hasPrecipitation: Bool {
+        guard let raw = Precipitation?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return !["", "no", "none", "false", "0", "n/a"].contains(raw)
+    }
 }
 
 struct CameraPageData: Codable {

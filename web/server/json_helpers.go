@@ -51,6 +51,65 @@ func SortEvents(events []store.Event) []store.Event {
 	return sorted
 }
 
+type eventDedupeKey struct {
+	road     string
+	category string
+	label    string
+	closed   bool
+}
+
+func oppositeDirections(a, b string) bool {
+	a = strings.ToUpper(strings.TrimSpace(a))
+	b = strings.ToUpper(strings.TrimSpace(b))
+	return (a == "EB" && b == "WB") || (a == "WB" && b == "EB") ||
+		(a == "NB" && b == "SB") || (a == "SB" && b == "NB")
+}
+
+// FilterEvents collapses mirrored directional events (such as EB/WB full
+// closures for the same segment) and exact-description duplicates.
+func FilterEvents(events []store.Event) []store.Event {
+	out := make([]store.Event, 0, len(events))
+	byKey := make(map[eventDedupeKey][]int, len(events))
+
+	for _, ev := range events {
+		key := eventDedupeKey{
+			road:     normalizeRouteToken(ev.RoadwayName),
+			category: strings.ToLower(strings.TrimSpace(ev.EventCategory)),
+			label:    strings.ToLower(eventLabel(ev)),
+			closed:   ev.IsFullClosure,
+		}
+
+		merged := false
+		for _, idx := range byKey[key] {
+			cur := out[idx]
+			sameDesc := strings.TrimSpace(cur.Description) != "" &&
+				strings.EqualFold(strings.TrimSpace(cur.Description), strings.TrimSpace(ev.Description))
+			mirrored := oppositeDirections(cur.DirectionOfTravel, ev.DirectionOfTravel)
+			if !sameDesc && !mirrored {
+				continue
+			}
+			latest := cur.LastUpdated
+			if ev.LastUpdated > latest {
+				latest = ev.LastUpdated
+			}
+			if ev.ID < cur.ID {
+				cur = ev
+			}
+			cur.LastUpdated = latest
+			out[idx] = cur
+			merged = true
+			break
+		}
+		if merged {
+			continue
+		}
+
+		byKey[key] = append(byKey[key], len(out))
+		out = append(out, ev)
+	}
+	return out
+}
+
 type roadDedupeKey struct {
 	base        string
 	road        string
