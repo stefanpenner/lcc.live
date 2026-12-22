@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "udot",
@@ -12,5 +12,15 @@ go_library(
     deps = [
         "//web/logger",
         "//web/store",
+    ],
+)
+
+go_test(
+    name = "udot_test",
+    srcs = ["filters_test.go"],
+    embed = [":udot"],
+    deps = [
+        "//web/store",
+        "@com_github_stretchr_testify//assert",
     ],
 )

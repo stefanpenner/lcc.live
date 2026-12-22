@@ -8,14 +8,61 @@ import (
 )
 
 // RoadsByCanyon groups road conditions by canyon id.
+// Route numbers are matched against the primary highway prefix before UDOT's
+// parenthetical endpoints so junction names like "SR-190 (SR-210 ...)" do not
+// leak into neighboring canyons.
 func RoadsByCanyon(conditions []store.RoadCondition) map[string][]store.RoadCondition {
 	out := map[string][]store.RoadCondition{}
 	for _, cond := range conditions {
-		for _, id := range matchCanyon(cond.RoadwayName, "", "") {
+		for _, id := range matchRoadCanyon(cond.RoadwayName) {
 			out[id] = append(out[id], cond)
 		}
 	}
 	return out
+}
+
+// primaryRoad returns the roadway prefix before the first "(" so endpoint
+// intersections in parentheses do not trigger route matches for other canyons.
+func primaryRoad(name string) string {
+	if i := strings.IndexByte(name, '('); i > 0 {
+		return strings.TrimSpace(name[:i])
+	}
+	return strings.TrimSpace(name)
+}
+
+func matchRoadCanyon(roadway string) []string {
+	full := strings.ToLower(strings.TrimSpace(roadway))
+	primary := primaryRoad(full)
+	var ids []string
+	if lccRoad(primary) {
+		ids = append(ids, "LCC")
+	}
+	if bccRoad(primary) {
+		ids = append(ids, "BCC")
+	}
+	if provoRoad(primary) {
+		ids = append(ids, "Provo")
+	}
+	if afcRoad(full) {
+		ids = append(ids, "AFC")
+	}
+	if parleysText(full) {
+		ids = append(ids, "Parleys")
+	}
+	if avbhRoad(primary, full) {
+		ids = append(ids, "AVBH")
+	}
+	return ids
+}
+
+func avbhRoad(primary, full string) bool {
+	if hasRoute(primary, "143") || hasRoute(primary, "59") ||
+		strings.Contains(primary, "brian head") ||
+		strings.Contains(primary, "parowan canyon") ||
+		strings.Contains(primary, "apple valley") {
+		return true
+	}
+	return hasI15(primary) && i15OnAVBH(full)
 }
 
 // EventsByCanyon groups events by canyon id.
@@ -97,7 +144,8 @@ func i15OnAVBH(text string) bool {
 	if !hasI15(text) {
 		return false
 	}
-	if strings.Contains(text, "st george") || strings.Contains(text, "st. george") {
+	if strings.Contains(text, "st george") || strings.Contains(text, "st. george") ||
+		strings.Contains(text, "arizona stateline") {
 		return false
 	}
 	for _, place := range []string{

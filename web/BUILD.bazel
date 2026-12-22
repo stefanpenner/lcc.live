@@ -152,6 +152,7 @@ oci_push(
     image = ":image",
     repository = "registry.fly.io/lcc-live-dark-paper-70",
     tags = ["manual"],
+    visibility = ["//visibility:public"],
 )
 
 # Export fly.toml for use in scripts

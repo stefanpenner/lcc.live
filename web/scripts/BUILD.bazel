@@ -7,10 +7,12 @@ sh_binary(
     srcs = ["deploy.sh"],
     args = [
         "$(location //web:image_load)",
+        "$(location //web:image_push)",
     ],
     data = [
         "//web:fly.toml",
         "//web:image_load",
+        "//web:image_push",
     ],
     tags = ["manual"],
     visibility = ["//visibility:public"],

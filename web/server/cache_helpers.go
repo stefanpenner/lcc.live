@@ -25,7 +25,8 @@ func SetCacheHeaders(c echo.Context, config CacheConfig) (string, bool, error) {
 	}
 
 	format := "html"
-	if strings.HasSuffix(c.Request().URL.Path, ".json") {
+	if strings.Contains(strings.ToLower(c.Response().Header().Get("Content-Type")), "application/json") ||
+		strings.HasSuffix(c.Request().URL.Path, ".json") {
 		format = "json"
 	}
 
@@ -48,10 +49,27 @@ func SetCacheHeaders(c echo.Context, config CacheConfig) (string, bool, error) {
 	// Body format comes from the .json suffix, so Vary: Accept is not needed.
 	addVary(h, "Accept-Encoding")
 
-	if match := c.Request().Header.Get("If-None-Match"); match != "" && match == etag {
+	if etagMatches(c.Request().Header.Get("If-None-Match"), etag) {
 		return etag, true, nil
 	}
 	return etag, false, nil
+}
+
+// etagMatches implements RFC 9110 §13.1.2 weak comparison for If-None-Match.
+// Cloudflare weakens strong ETags to W/"..." when compressing at the edge, so
+// strict string equality misses revalidation requests from browsers and apps.
+func etagMatches(ifNoneMatch, etag string) bool {
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		c := strings.TrimSpace(candidate)
+		if c == "*" || strings.TrimPrefix(c, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 func compositeETag(ready string, values []any, format string) string {

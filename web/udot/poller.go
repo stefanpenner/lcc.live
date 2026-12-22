@@ -211,7 +211,7 @@ func pollFeed[T any](ctx context.Context, fetch func(context.Context) (T, bool, 
 		return
 	}
 	if notModified {
-		logger.Muted(unchanged)
+		logger.Muted("%s", unchanged)
 		return
 	}
 

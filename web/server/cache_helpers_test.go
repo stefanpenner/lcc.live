@@ -23,9 +23,12 @@ func cacheTestEcho(withGzip, dev bool) *echo.Echo {
 	}
 	e.GET("/", func(c echo.Context) error {
 		c.Response().Header().Set("Content-Type", "text/html")
-		_, _, err := SetCacheHeaders(c, CacheConfig{ETag: `"x"`, DevMode: dev})
+		_, notModified, err := SetCacheHeaders(c, CacheConfig{ETag: `"x"`, DevMode: dev})
 		if err != nil {
 			return err
+		}
+		if notModified {
+			return c.NoContent(http.StatusNotModified)
 		}
 		return c.String(http.StatusOK, strings.Repeat("hello ", 200))
 	})
@@ -111,4 +114,55 @@ func TestCompositeETag_TypedNilAddsNoSegment(t *testing.T) {
 	with := compositeETag(`"r"`, []any{&nilProbe{N: 1}, nilPtr}, "html")
 	without := compositeETag(`"r"`, []any{&nilProbe{N: 1}}, "html")
 	assert.Equal(t, without, with)
+}
+
+func TestSetCacheHeaders_WeakETagIfNoneMatch(t *testing.T) {
+	e := cacheTestEcho(false, false)
+
+	first := serveCacheTest(t, e, "")
+	etag := first.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	cases := []struct {
+		name        string
+		ifNoneMatch string
+		wantCode    int
+	}{
+		{"strong match", etag, http.StatusNotModified},
+		{"cloudflare weak match", "W/" + etag, http.StatusNotModified},
+		{"comma-separated list with weak match", `"other", W/` + etag, http.StatusNotModified},
+		{"wildcard", "*", http.StatusNotModified},
+		{"mismatch", `W/"wrong"`, http.StatusOK},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("If-None-Match", tc.ifNoneMatch)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			assert.Equal(t, tc.wantCode, rec.Code)
+		})
+	}
+}
+
+func TestSetCacheHeaders_JSONContentTypeSuffix(t *testing.T) {
+	e := echo.New()
+	e.GET("/api/canyon/LCC/udot", func(c echo.Context) error {
+		c.Response().Header().Set("Content-Type", "application/json; charset=UTF-8")
+		_, notModified, err := SetCacheHeaders(c, CacheConfig{ETag: `"x"`})
+		if err != nil {
+			return err
+		}
+		if notModified {
+			return c.NoContent(http.StatusNotModified)
+		}
+		return c.String(http.StatusOK, `{}`)
+	})
+
+	req := httptest.NewRequest("GET", "/api/canyon/LCC/udot", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.True(t, strings.HasSuffix(rec.Header().Get("ETag"), `-json"`), "got ETag %q", rec.Header().Get("ETag"))
 }

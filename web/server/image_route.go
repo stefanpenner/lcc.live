@@ -64,6 +64,5 @@ func setImageHeaders(c echo.Context, entry store.EntrySnapshot) {
 }
 
 func imageNotModified(c echo.Context, etag string) bool {
-	match := c.Request().Header.Get("If-None-Match")
-	return match != "" && match == etag
+	return etagMatches(c.Request().Header.Get("If-None-Match"), etag)
 }

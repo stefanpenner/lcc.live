@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stefanpenner/lcc-live/web/store"
@@ -58,15 +57,20 @@ func loadUDOT(s *store.Store, canyonID string) UDOTData {
 		Events:          events,
 		AvalancheDanger: avalanche,
 		AltaStatus:      alta,
-		LastUpdated:     latestUDOT(roads, events, avalanche, alta),
+		LastUpdated:     latestUDOT(roads, stations, events, avalanche, alta),
 	}
 }
 
-func latestUDOT(roads []store.RoadCondition, events []store.Event, avalanche *store.AvalancheDanger, alta *store.AltaStatus) int64 {
-	latest := time.Now().Unix()
+func latestUDOT(roads []store.RoadCondition, stations map[string]*store.WeatherStation, events []store.Event, avalanche *store.AvalancheDanger, alta *store.AltaStatus) int64 {
+	var latest int64
 	for _, cond := range roads {
 		if cond.LastUpdated > latest {
 			latest = cond.LastUpdated
+		}
+	}
+	for _, ws := range stations {
+		if ws != nil && ws.LastUpdated > latest {
+			latest = ws.LastUpdated
 		}
 	}
 	for _, ev := range events {

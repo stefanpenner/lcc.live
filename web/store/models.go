@@ -44,7 +44,6 @@ type RoadCondition struct {
 	WeatherCondition string `json:"WeatherCondition"`
 	Restriction      string `json:"Restriction"`
 	RoadwayName      string `json:"RoadwayName"`
-	EncodedPolyline  string `json:"EncodedPolyline"`
 	LastUpdated      int64  `json:"LastUpdated"`
 }
 
@@ -92,9 +91,7 @@ type Event struct {
 	IsFullClosure       bool     `json:"IsFullClosure"`
 	Severity            string   `json:"Severity"`
 	Comment             string   `json:"Comment"`
-	EncodedPolyline     string   `json:"EncodedPolyline"`
 	Restrictions        []string `json:"Restrictions"`
-	DetourPolyline      string   `json:"DetourPolyline"`
 	DetourInstructions  string   `json:"DetourInstructions"`
 	Recurrence          string   `json:"Recurrence"`
 	RecurrenceSchedules string   `json:"RecurrenceSchedules"`

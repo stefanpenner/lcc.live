@@ -206,3 +206,70 @@ func TestRoutes_DeduplicateRoadConditions(t *testing.T) {
 	assert.Equal(t, 657, payload.RoadConditions[1].Id)
 	assert.Equal(t, "SR-210 (White Pine to Alta)", payload.RoadConditions[1].RoadwayName)
 }
+
+func TestUDOTRoute_StableLastUpdatedWeakETagAndNoPolylines(t *testing.T) {
+	wsID := 1650225
+	canyons := &store.Canyons{
+		LCC: store.Canyon{
+			Name:   "Little Cottonwood Canyon",
+			ETag:   "\"udot-lcc-etag\"",
+			Status: store.Camera{Kind: "img", Src: "http://127.0.0.1:1/status.jpg", Alt: "LCC Status", Canyon: "LCC"},
+			Cameras: []store.Camera{
+				{ID: "cam1", Kind: "img", Src: "http://127.0.0.1:1/c1.jpg", Alt: "Cam 1", Canyon: "LCC", WeatherStationId: &wsID},
+			},
+		},
+		BCC: store.Canyon{
+			Name:   "Big Cottonwood Canyon",
+			ETag:   "\"udot-bcc-etag\"",
+			Status: store.Camera{Kind: "img", Src: "http://127.0.0.1:1/status.jpg", Alt: "BCC Status", Canyon: "BCC"},
+		},
+	}
+	st := store.NewStore(canyons)
+	st.UpdateRoadConditions("LCC", []store.RoadCondition{
+		{
+			Id:               453,
+			RoadwayName:      "SR-210 (White Pine to Alta)",
+			RoadCondition:    "Dry",
+			WeatherCondition: "Fair",
+			Restriction:      "None",
+			LastUpdated:      1700000100,
+		},
+	})
+	st.StoreWeatherStationsById([]store.WeatherStation{
+		{Id: wsID, StationName: "Powerhouse", LastUpdated: 1700000250},
+	})
+	st.UpdateEvents("LCC", []store.Event{
+		{ID: "1", RoadwayName: "SR-210", Name: "Traction", LastUpdated: 1700000200},
+	})
+
+	app, err := Start(ServerConfig{
+		Store:      st,
+		StaticFS:   fstest.MapFS{"test.css": &fstest.MapFile{Data: []byte("body{}")}},
+		TemplateFS: os.DirFS("../templates"),
+	})
+	require.NoError(t, err)
+
+	rec1 := httptest.NewRecorder()
+	app.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/canyon/LCC/udot", nil))
+	require.Equal(t, http.StatusOK, rec1.Code)
+
+	etag := rec1.Header().Get("ETag")
+	assert.True(t, strings.HasSuffix(etag, `-json"`), "expected -json ETag suffix, got %q", etag)
+
+	rawBody := rec1.Body.String()
+	assert.NotContains(t, rawBody, "EncodedPolyline")
+	assert.NotContains(t, rawBody, "DetourPolyline")
+
+	var data UDOTData
+	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &data))
+	// Must reflect the actual newest feed timestamp (weather station = 1700000250),
+	// not time.Now().Unix(), so the ETag stays stable across seconds.
+	assert.Equal(t, int64(1700000250), data.LastUpdated)
+
+	// Revalidating with Cloudflare's weakened ETag must return 304.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/canyon/LCC/udot", nil)
+	req2.Header.Set("If-None-Match", "W/"+etag)
+	rec2 := httptest.NewRecorder()
+	app.ServeHTTP(rec2, req2)
+	assert.Equal(t, http.StatusNotModified, rec2.Code)
+}

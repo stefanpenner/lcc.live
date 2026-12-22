@@ -244,18 +244,19 @@ wait_for_health() {
     return 1
 }
 
-# First argument is the image_load executable from Bazel (via $(location))
+# First two arguments are the image_load and image_push executables from Bazel
 IMAGE_LOAD="${1:?Missing image_load location}"
-# Second argument is the deployment target (fly or local)
-TARGET="${2:-fly}"
-
-# Pre-deployment checks and cleanup
-check_docker
-detect_platform
-cleanup_existing
-load_image
+IMAGE_PUSH="${2:?Missing image_push location}"
+# Third argument is the deployment target (fly or local)
+TARGET="${3:-fly}"
 
 if [ "$TARGET" = "local" ]; then
+  # Pre-deployment checks and cleanup for local Docker
+  check_docker
+  detect_platform
+  cleanup_existing
+  load_image
+
   log_success "Image loaded into Docker!"
 
   # Run the new container with dynamic port allocation and API secrets
@@ -318,7 +319,7 @@ if [ "$TARGET" = "local" ]; then
     exit 1
   fi
 else
-  log_info "Deploying to Fly.io..."
+  log_info "Deploying to Fly.io (Docker-free via oci_push)..."
   # fly.toml lives in web/ — find it relative to the workspace
   FLY_TOML_DIR="$(cd "$(dirname "$0")" && pwd)"
   # Walk up to find web/fly.toml
@@ -328,7 +329,17 @@ else
       break
     fi
   done
-  fly deploy --local-only --image "${IMAGE_NAME}" --config "${FLY_TOML_DIR}/fly.toml"
+
+  FLY_TAG="$(git -C "${BUILD_WORKSPACE_DIRECTORY:-$FLY_TOML_DIR}" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)"
+  FLY_IMAGE="registry.fly.io/lcc-live-dark-paper-70:${FLY_TAG}"
+
+  log_info "Authenticating Fly registry credentials..."
+  fly auth docker
+
+  log_info "Pushing OCI image ${FLY_IMAGE}..."
+  "$IMAGE_PUSH" --tag "${FLY_TAG}"
+
+  fly deploy --image "${FLY_IMAGE}" --config "${FLY_TOML_DIR}/fly.toml"
 
   if [ $? -eq 0 ]; then
     log_success "Deployment complete!"
